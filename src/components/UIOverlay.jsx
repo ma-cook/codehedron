@@ -2270,6 +2270,7 @@ const UIOverlay = ({
           onMenuToggle={handleMenuToggle}
           onLogout={handleLogout}
           onOpenOrgManager={() => setShowOrgManager(true)}
+          svgAnimControls
           actions={<ThemeToggleButton />}
           presence={
             <SpacePresenceAvatars

@@ -658,3 +658,61 @@ body .top-bar + .menu-button-container {
 .top-bar-dropdown .create-template-button:hover {
   background: rgba(120, 160, 255, 0.28);
 }
+
+/* ── SVG animation playback (svg_space) ───────────────────────────── */
+
+/* Anchor for the playback dropdown — mirrors .top-bar-template-wrap so the
+   .top-bar-dropdown absolute positioning lands under the play button. */
+.top-bar-svg-anim-wrap {
+  position: relative;
+  display: inline-flex;
+  flex-shrink: 0;
+}
+
+.top-bar-btn.svg-anim {
+  color: #7adc7e;
+}
+
+.top-bar-btn.svg-anim.active {
+  background: rgba(122, 220, 126, 0.16);
+  border-color: rgba(122, 220, 126, 0.5);
+  color: #a5e8a7;
+}
+
+.top-bar-svg-anim-dropdown {
+  min-width: 230px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+/* Stacked label + hint inside each playback menu entry */
+.svg-anim-menu-item {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+}
+
+.svg-anim-menu-item:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.svg-anim-menu-hint {
+  font-size: 10px;
+  font-weight: 400;
+  color: rgba(230, 230, 230, 0.55);
+  white-space: normal;
+}
+
+.svg-anim-menu-stop {
+  color: #f47864;
+  border-color: rgba(244, 120, 100, 0.35);
+}
+
+.svg-anim-menu-stop:hover:not(:disabled) {
+  background: rgba(244, 67, 54, 0.2);
+  border-color: rgba(244, 120, 100, 0.5);
+  color: #f47864;
+}
