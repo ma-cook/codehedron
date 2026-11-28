@@ -25,6 +25,10 @@ import * as THREE from 'three';
 import { useObjectsStore, getObjectById } from '../stores';
 import { confirmDialog } from '../stores/dialogStore';
 import { frameCounter } from '../utils/frameCounter';
+import {
+  SVG_PLANES_PLAY_EVENT,
+  SVG_PLANES_STOP_EVENT,
+} from '../services/svgAnimationController';
 
 // World-unit width of an unscaled SVG plane. The layout grid spaces planes
 // 100 units apart (SVG_PLANE_SPACING_X), so 60 leaves a comfortable gutter
@@ -34,6 +38,12 @@ const SVG_PLANE_BASE_WIDTH = 60;
 const DEFAULT_CANVAS_SIZE = { width: 960, height: 540 };
 // Cap for the offscreen rasterization so huge drawings stay bounded.
 const MAX_TEXTURE_WIDTH = 2048;
+// Lower cap while a drawing is animating — frames are re-rasterized many
+// times per second, so a bounded texture keeps playback cheap.
+const ANIMATION_TEXTURE_MAX_WIDTH = 1024;
+// Frame cadence for animated drawings (~10 fps matches the plane lookAt
+// throttle and keeps re-rasterization cost low).
+const ANIMATION_FRAME_INTERVAL_MS = 100;
 
 // Resolve the saved file name from an svgUrl (last path segment, query
 // stripped) → used as the default header label.
@@ -68,10 +78,15 @@ const SvgPlaneUI = ({
   const { camera } = useThree();
   const lastCameraLookRef = useRef(0);
   const prevTextureRef = useRef(null);
+  // Animation playback refs (see beginAnimation below).
+  const baseImageRef = useRef(null);
+  const frameTimerRef = useRef(null);
+  const isAnimatingRef = useRef(false);
 
   // Ephemeral UI state (not persisted — like Plane's isResizing).
   const [isResizing, setIsResizing] = useState(false);
   const [texture, setTexture] = useState(null);
+  const [isAnimating, setIsAnimating] = useState(false);
 
   const meta = objectData?.metadata || {};
   const svgUrl = meta.svgUrl || objectData?.svgUrl || null;
@@ -105,9 +120,40 @@ const SvgPlaneUI = ({
   const planeWidth = SVG_PLANE_BASE_WIDTH;
   const planeHeight = canvasW > 0 ? (SVG_PLANE_BASE_WIDTH * canvasH) / canvasW : SVG_PLANE_BASE_WIDTH * 0.5625;
 
-  // Load + rasterize the SVG into a texture. Browsers rasterize <img> SVGs
-  // at their intrinsic size, so redraw onto an upscaled canvas first to keep
-  // the texture sharp when the plane is zoomed or resized larger.
+  // Rasterize the loaded SVG image into a fresh texture. Browsers rasterize
+  // <img> SVGs at their intrinsic size, so redraw onto an upscaled canvas to
+  // keep the texture sharp when the plane is zoomed or resized larger. Called
+  // once on load and again per frame while the drawing animates.
+  const drawSvgFrame = useCallback(() => {
+    const img = baseImageRef.current;
+    if (!img) return;
+    try {
+      const outW = Math.min(
+        isAnimatingRef.current ? ANIMATION_TEXTURE_MAX_WIDTH : MAX_TEXTURE_WIDTH,
+        canvasW * 2
+      );
+      const outH = Math.max(1, Math.round((outW * canvasH) / canvasW));
+      const canvas = document.createElement('canvas');
+      canvas.width = outW;
+      canvas.height = outH;
+      const ctx = canvas.getContext('2d');
+      ctx.drawImage(img, 0, 0, outW, outH);
+      const tex = new THREE.CanvasTexture(canvas);
+      tex.colorSpace = THREE.SRGBColorSpace;
+      tex.anisotropy = 4;
+      tex.needsUpdate = true;
+      if (prevTextureRef.current) {
+        prevTextureRef.current.dispose();
+      }
+      prevTextureRef.current = tex;
+      setTexture(tex);
+    } catch (error) {
+      console.error('[SvgPlaneUI] Failed to rasterize SVG texture:', error);
+    }
+  }, [canvasW, canvasH]);
+
+  // Load the SVG into an offscreen <img> kept in a ref so animated drawings
+  // can be re-rasterized frame by frame (see beginAnimation below).
   useEffect(() => {
     if (!svgUrl) return undefined;
     let disposed = false;
@@ -115,26 +161,9 @@ const SvgPlaneUI = ({
     img.crossOrigin = 'anonymous';
     img.onload = () => {
       if (disposed) return;
-      try {
-        const outW = Math.min(MAX_TEXTURE_WIDTH, canvasW * 2);
-        const outH = Math.max(1, Math.round((outW * canvasH) / canvasW));
-        const canvas = document.createElement('canvas');
-        canvas.width = outW;
-        canvas.height = outH;
-        const ctx = canvas.getContext('2d');
-        ctx.drawImage(img, 0, 0, outW, outH);
-        const tex = new THREE.CanvasTexture(canvas);
-        tex.colorSpace = THREE.SRGBColorSpace;
-        tex.anisotropy = 4;
-        tex.needsUpdate = true;
-        if (prevTextureRef.current) {
-          prevTextureRef.current.dispose();
-        }
-        prevTextureRef.current = tex;
-        setTexture(tex);
-      } catch (error) {
-        console.error('[SvgPlaneUI] Failed to rasterize SVG texture:', error);
-      }
+      baseImageRef.current = img;
+      isAnimatingRef.current = false;
+      drawSvgFrame();
     };
     img.onerror = (error) => {
       console.error('[SvgPlaneUI] Failed to load SVG:', svgUrl, error);
@@ -142,8 +171,9 @@ const SvgPlaneUI = ({
     img.src = svgUrl;
     return () => {
       disposed = true;
+      if (baseImageRef.current === img) baseImageRef.current = null;
     };
-  }, [svgUrl, canvasW, canvasH]);
+  }, [svgUrl, drawSvgFrame]);
 
   // Dispose the texture on unmount.
   useEffect(() => () => {
@@ -152,6 +182,62 @@ const SvgPlaneUI = ({
       prevTextureRef.current = null;
     }
   }, []);
+
+  // --- animation playback -------------------------------------------------
+  //
+  // CSS/SMIL animations inside an <img>-embedded SVG advance on their own,
+  // but a canvas drawImage captures them frozen. Toggling the image's CSS
+  // `animation` property forces the browser to step the SVG's animation
+  // timeline, so each redraw captures the next frame — that is what the
+  // interval below does (~10 fps).
+
+  const stopAnimation = useCallback(() => {
+    if (frameTimerRef.current != null) {
+      window.clearInterval(frameTimerRef.current);
+      frameTimerRef.current = null;
+    }
+    isAnimatingRef.current = false;
+    setIsAnimating(false);
+  }, []);
+
+  const beginAnimation = useCallback(() => {
+    const img = baseImageRef.current;
+    if (!img) return; // drawing not loaded yet — nothing to animate
+    stopAnimation();
+    isAnimatingRef.current = true;
+    setIsAnimating(true);
+    const captureFrame = () => {
+      img.style.animation = 'none';
+      void img.getBoundingClientRect(); // flush style before re-enabling
+      img.style.animation = '';
+      drawSvgFrame();
+    };
+    captureFrame();
+    frameTimerRef.current = window.setInterval(
+      captureFrame,
+      ANIMATION_FRAME_INTERVAL_MS
+    );
+  }, [drawSvgFrame, stopAnimation]);
+
+  // Listen for play/stop events from the TopBar play controls (see
+  // svgAnimationController). objectId === null means "every plane";
+  // otherwise only the addressed plane reacts. A fresh play event restarts
+  // cleanly even when this plane is already animating.
+  useEffect(() => {
+    const handlePlay = (e) => {
+      const detail = e?.detail || {};
+      if (detail.objectId != null && detail.objectId !== id) return;
+      beginAnimation();
+    };
+    const handleStop = () => stopAnimation();
+    window.addEventListener(SVG_PLANES_PLAY_EVENT, handlePlay);
+    window.addEventListener(SVG_PLANES_STOP_EVENT, handleStop);
+    return () => {
+      window.removeEventListener(SVG_PLANES_PLAY_EVENT, handlePlay);
+      window.removeEventListener(SVG_PLANES_STOP_EVENT, handleStop);
+      stopAnimation();
+    };
+  }, [id, beginAnimation, stopAnimation]);
 
   // Billboard toward the camera, throttled like Plane.jsx (10fps).
   useFrame(() => {
@@ -277,6 +363,13 @@ const SvgPlaneUI = ({
       icon: '✨',
       title: 'Ask AI about this drawing',
       onClick: handleAiClick,
+    },
+    {
+      name: 'animate',
+      icon: isAnimating ? '⏹' : '▶',
+      active: isAnimating,
+      title: isAnimating ? 'Stop animation' : 'Play this drawing’s animation',
+      onClick: isAnimating ? stopAnimation : beginAnimation,
     },
     {
       name: 'delete',

@@ -1,9 +1,14 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
 import './TopBar.css';
 import {
   getUserOrganizations,
   getPendingInvitesForUser,
 } from '../services/organizationService';
+import svgAnimationController, {
+  SVG_PLANES_PLAY_EVENT,
+  SVG_PLANES_STOP_EVENT,
+} from '../services/svgAnimationController';
+import { notify } from '../stores/dialogStore';
 
 const getInitials = (displayName) => {
   if (!displayName) return '?';
@@ -85,6 +90,7 @@ const TopBar = ({
   pendingInviteCount,
   actions,
   presence,
+  svgAnimControls = false,
 }) => {
   const [dropdownOpen, setDropdownOpen] = useState(false);
   const dropdownRef = useRef(null);
@@ -141,6 +147,82 @@ const TopBar = ({
       cancelled = true;
     };
   }, [user, pendingInviteCount, hasExplicitPendingCount]);
+
+  // --- SVG animation playback (svg_space) ----------------------------------
+  //
+  // The controller owns playback; this component mirrors its running flag so
+  // the play button can react. The flag is synced via the controller's play/
+  // stop window events, so it stays correct no matter who starts or stops.
+  const [isSvgAnimPlaying, setIsSvgAnimPlaying] = useState(
+    () => svgAnimationController.isPlaying()
+  );
+  const [animMenuOpen, setAnimMenuOpen] = useState(false);
+  const animMenuRef = useRef(null);
+
+  useEffect(() => {
+    const handlePlay = () => setIsSvgAnimPlaying(true);
+    const handleStop = () => setIsSvgAnimPlaying(false);
+    window.addEventListener(SVG_PLANES_PLAY_EVENT, handlePlay);
+    window.addEventListener(SVG_PLANES_STOP_EVENT, handleStop);
+    return () => {
+      window.removeEventListener(SVG_PLANES_PLAY_EVENT, handlePlay);
+      window.removeEventListener(SVG_PLANES_STOP_EVENT, handleStop);
+    };
+  }, []);
+
+  // Close the playback dropdown when clicking outside of it (same pattern
+  // as the avatar dropdown below).
+  useEffect(() => {
+    if (!animMenuOpen) return undefined;
+    const handlePointerDown = (e) => {
+      if (animMenuRef.current && !animMenuRef.current.contains(e.target)) {
+        setAnimMenuOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handlePointerDown);
+    return () => document.removeEventListener('mousedown', handlePointerDown);
+  }, [animMenuOpen]);
+
+  const handleSvgPlayAll = useCallback(() => {
+    setAnimMenuOpen(false);
+    const planeCount = svgAnimationController.playAll();
+    setIsSvgAnimPlaying(planeCount > 0);
+    notify(
+      planeCount > 0
+        ? `Playing all ${planeCount} drawing${planeCount === 1 ? '' : 's'} simultaneously`
+        : 'No saved drawings to play',
+      {
+        title: 'SVG playback',
+        type: planeCount > 0 ? 'success' : 'info',
+      }
+    );
+  }, []);
+
+  const handleSvgPlaySequential = useCallback(async () => {
+    setAnimMenuOpen(false);
+    const planeCount = await svgAnimationController.playSequential();
+    // A stop() during duration measurement leaves the controller idle —
+    // trust its flag over the plane count.
+    const playing = planeCount > 0 && svgAnimationController.isPlaying();
+    setIsSvgAnimPlaying(playing);
+    notify(
+      planeCount > 0
+        ? playing
+          ? `Playing ${planeCount} drawing${planeCount === 1 ? '' : 's'} in sequence`
+          : 'Playback stopped'
+        : 'No saved drawings to play',
+      {
+        title: 'SVG playback',
+        type: playing ? 'success' : 'info',
+      }
+    );
+  }, []);
+
+  const handleSvgStop = useCallback(() => {
+    setAnimMenuOpen(false);
+    svgAnimationController.stop();
+    setIsSvgAnimPlaying(false);
+  }, []);
 
   useEffect(() => {
     const handleClickOutside = (e) => {
@@ -218,6 +300,52 @@ const TopBar = ({
       {isSpace && actions && (
         <>
           <div className="top-bar-divider" />
+          {svgAnimControls && (
+            <div className="top-bar-svg-anim-wrap" ref={animMenuRef}>
+              <button
+                type="button"
+                className={`top-bar-btn svg-anim${isSvgAnimPlaying ? ' active' : ''}`}
+                onClick={() => setAnimMenuOpen((v) => !v)}
+                title="Play SVG animations"
+                aria-label="Play SVG animations"
+                aria-expanded={animMenuOpen}
+              >
+                {isSvgAnimPlaying ? '⏸' : '▶'}
+              </button>
+              {animMenuOpen && (
+                <div className="top-bar-dropdown top-bar-svg-anim-dropdown">
+                  <button
+                    type="button"
+                    className="avatar-dropdown-item svg-anim-menu-item"
+                    onClick={handleSvgPlayAll}
+                  >
+                    ▶ Play all simultaneously
+                    <span className="svg-anim-menu-hint">
+                      Every saved drawing animates at once
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    className="avatar-dropdown-item svg-anim-menu-item"
+                    onClick={handleSvgPlaySequential}
+                  >
+                    ▶▶ Play sequentially
+                    <span className="svg-anim-menu-hint">
+                      One drawing after another, in grid order
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    className="avatar-dropdown-item svg-anim-menu-item svg-anim-menu-stop"
+                    onClick={handleSvgStop}
+                    disabled={!isSvgAnimPlaying}
+                  >
+                    ⏹ Stop playback
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
           <div className="top-bar-section actions" ref={actionsRef}>
             <button
               type="button"
