@@ -6,6 +6,7 @@ import Sphere from './Dodecahedron';
 import Plane from './Plane';
 import TextObject from './TextObject';
 import ModelObject from './ModelObject';
+import SvgPlaneUI from './SvgPlaneUI';
 import useLODStore, { LOD_LEVELS } from '../stores/lodStore';
 
 // Module-level constant to avoid creating new object on every render
@@ -252,6 +253,20 @@ const ObjectRenderer = React.memo(
         />
       );
     }
+    if (obj.type === 'svg_plane') {
+      return (
+        <SvgPlaneUI
+          key={obj.id}
+          id={obj.id}
+          selected={selectedId === obj.id}
+          onClick={onClickStable}
+          onUpdate={handleObjectUpdate}
+          onDelete={onDeleteStable}
+          onTransformStart={onTransformStartStable}
+          onTransformEnd={onTransformEndStable}
+        />
+      );
+    }
     if (obj.type === 'model') {
       return (
         <ModelObject
@@ -287,6 +302,9 @@ const ObjectRenderer = React.memo(
       prevProps.obj.color === nextProps.obj.color &&
       prevProps.obj.headerText === nextProps.obj.headerText &&
       prevProps.obj.faceText === nextProps.obj.faceText &&
+      // svg_plane persisted UI state (header option) — must re-render on toggle
+      prevProps.obj.svgShowHeader === nextProps.obj.svgShowHeader &&
+      prevProps.obj.svgHeaderText === nextProps.obj.svgHeaderText &&
       prevProps.showAllCubesIndicators === nextProps.showAllCubesIndicators &&
       prevProps.activeIndicator === nextProps.activeIndicator &&
       prevProps.indicatorMode === nextProps.indicatorMode &&

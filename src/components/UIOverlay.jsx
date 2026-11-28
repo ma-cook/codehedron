@@ -1025,6 +1025,33 @@ const UIOverlay = ({
     setChatMenuOpen(false);
   }, [currentSpaceId, chatLocked]);
 
+  // AI button on an SVG plane (SvgPlaneUI) — open the primary chat in code
+  // mode, pre-configured for the plane's saved SVG file. The event detail
+  // carries the object id, display name and storage svgUrl; the prefill
+  // prompt seeds the input so the first message is already bound to the
+  // drawing (the agent can read it via the object's virtual uploads/ path).
+  useEffect(() => {
+    const handleSvgPlaneAiChat = (event) => {
+      if (chatLocked) return;
+      const detail = event?.detail || {};
+      // Bind the plane as the active code object so code mode resolves its
+      // virtual uploads/*.svg file context (objectCodeService) on send.
+      if (detail.objectId) {
+        useCodeStore.getState().setActiveCodeObjectId(detail.objectId);
+      }
+      setChatOpen(true);
+      setChatLaunchRequest((prev) => ({
+        mode: 'code',
+        prefill: `Review the saved SVG drawing "${detail.name || 'drawing'}"${
+          detail.svgUrl ? ` (${detail.svgUrl})` : ''
+        } in this space. Ask me what changes you'd like, or propose concrete improvements to the SVG markup directly.`,
+        id: (prev?.id || 0) + 1,
+      }));
+    };
+    window.addEventListener('svg-plane-ai-chat', handleSvgPlaneAiChat);
+    return () => window.removeEventListener('svg-plane-ai-chat', handleSvgPlaneAiChat);
+  }, [chatLocked]);
+
   const handleChatSplitEnter = useCallback(() => {
     if (chatLocked) return;
     clearTimeout(chatMenuOpenTimerRef.current);
