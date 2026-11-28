@@ -1599,6 +1599,11 @@ const SpaceChat = ({ spaceId, user, isOpen, onClose, onCreateObject, onDiagramGe
         handleFetchRepos();
       }
     }
+    if (launchRequest.prefill) {
+      // Pre-configured launch (e.g. SvgPlaneUI's AI button) — seed the input
+      // so the request is bound to the plane's SVG file from the first message.
+      setInput(launchRequest.prefill);
+    }
     requestAnimationFrame(() => textareaRef.current?.focus());
   }, [isOpen, launchRequest, handleModeSwitch, handleFetchRepos]);
 
