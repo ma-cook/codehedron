@@ -1,6 +1,6 @@
 import { sendToZen, getProviderRateLimitState } from '../zenService';
 import { stripRetrievalMarkers } from './retrievalProtocol';
-import { executeTool, resetEditTracker, refreshRepoWorkingCopies, getAppliedEditRecords } from './toolExecutor';
+import { executeTool, resetEditTracker, refreshRepoWorkingCopies, getAppliedEditRecords, repoFileContentFor } from './toolExecutor';
 import { fetchFileContent } from '../githubRepoService';
 import { computeTools } from './toolProvider';
 import { initializeDefaultSkills, REGISTRY } from './skillManager';
@@ -929,10 +929,21 @@ export async function sendWithRetrieval({
   let reasoningContinuationPending = false;
   // How many passive-wait endings have been re-nudged through ask_user.
   let passiveWaitNudges = 0;
+  // Normalize the tree ONCE so every consumer (hasRepo, skills, executeTool,
+  // sub-agents) works from the same source. A caller can pass an empty tree
+  // while the per-space cache (restored from IndexedDB) still holds one —
+  // e.g. the repo selection was lost after a reload but repoFileTree
+  // survived. That divergence used to leave repo tools enabled while
+  // list_files answered "No files found" for the root and the system prompt
+  // advertised the cached tree. Falling back to the cached tree (the same
+  // source buildRepoMap consults) keeps the prompt, tool availability and
+  // tool results in agreement.
+  fileTree = (fileTree?.length ?? 0) > 0
+    ? fileTree
+    : (useCodeStore.getState().repoFileTree || []);
   // Greenfield run: no repository is connected, so repo tools (search/read/
   // outline) have nothing to operate on. Mirrors buildRepoMap's fallback.
-  const hasRepo = (fileTree?.length ?? 0) > 0
-    || (useCodeStore.getState().repoFileTree?.length ?? 0) > 0;
+  const hasRepo = fileTree.length > 0;
 
   resetEditTracker();
   // Mark the run active so the scene can highlight files as they're edited.
@@ -2156,7 +2167,14 @@ export async function sendWithRetrieval({
             githubContext.token,
             githubContext.commitSha || undefined,
           );
-        } catch { /* fall through to edit-record hunks */ }
+        } catch { /* fall through to the cache, then edit-record hunks */ }
+      }
+      // No run cache and no GitHub answer — use the per-space repoFileContents
+      // cache (the same corpus the run's reads fell back to) so the synthesized
+      // patch diffs against the snapshot the harness actually edited, instead
+      // of degrading to edit-record hunks.
+      if (!originalContent) {
+        originalContent = repoFileContentFor(filePath);
       }
       if (originalContent) originalContent = originalContent.replace(/\r\n/g, '\n');
       const normalizedModified = modifiedContent.replace(/\r\n/g, '\n');

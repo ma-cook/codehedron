@@ -1,5 +1,5 @@
 import { getContentStore, ContentCategory, waitForContentStoreHydration } from './contentStore';
-import { fetchFileContent } from '../githubRepoService';
+import { fetchFileContent, fetchFileContentDetailed } from '../githubRepoService';
 import { fetchStoredMarkdown } from '../storageService';
 import {
   isStoragePath,
@@ -78,6 +78,51 @@ const normalizePath = (p) => (p || '').replace(/^\.\//, '').replace(/\\/g, '/');
 // may wrap the document in an XML prolog or trailing newline, and the code
 // workspace applies the same extraction, so oldStrings line up on both sides.
 const svgAware = (filePath, text) => (isSvgPath(filePath) ? extractSvgDocument(text) : text);
+
+// Last-resort read source mirroring buildRepoCorpus's fallback: the per-space
+// repoFileContents map (restored from IndexedDB on load). It is the same
+// corpus search_code/grep scan via the worker, so consulting it keeps reads
+// consistent with search even when the content store itself has no `repo:`
+// entries for the session (e.g. the store was never populated because the
+// repo selection was lost, but the cache survived).
+export function repoFileContentFor(filePath) {
+  try {
+    const contents = useCodeStore.getState().repoFileContents;
+    const hit = contents ? contents[filePath] : null;
+    return typeof hit === 'string' && hit.length > 0 ? hit : null;
+  } catch {
+    return null;
+  }
+}
+
+// Serve a path from the cached repoFileContents map and re-persist it into the
+// content store (self-heal) so later rounds hit the store. Returns the
+// svgAware'd text (matching the GitHub-fetch branches, which also persist
+// svgAware'd content) or null when the cache has no copy.
+async function memContentFallback(storeId, filePath) {
+  const hit = repoFileContentFor(filePath);
+  if (!hit) return null;
+  try {
+    await persistFileContent(storeId, filePath, svgAware(filePath, hit));
+  } catch { /* self-heal is best-effort */ }
+  return svgAware(filePath, hit);
+}
+
+// Human-readable result for a detailed fetch failure, or null when the fetch
+// genuinely reported the file missing (callers then keep the classic
+// "File not found" message).
+function fetchFailureMessage(path, reason) {
+  if (reason === 'rate-limited') {
+    return `Error: GitHub is rate-limited for ${path} and no cached copy is available. Wait briefly and retry, or rely on other reads.`;
+  }
+  if (reason === 'timeout') {
+    return `Error: GitHub was unresponsive for ${path} and no cached copy is available. Retry shortly.`;
+  }
+  if (reason === 'error') {
+    return `Error: could not fetch ${path} from GitHub (proxy or network failure) and no cached copy is available. Retry shortly.`;
+  }
+  return null;
+}
 
 // Resolve the Git ref to pin every GitHub fetch to. Callers thread the space's
 // scanned commit SHA through githubContext.commitSha so reads/edit/write and the
@@ -1203,6 +1248,19 @@ export async function executeTool(name, args, githubContext, fileTree = [], { ru
     ]);
   } catch { /* hydration failure is non-fatal */ }
 
+  // A caller can pass an empty tree while the per-space cache (restored from
+  // IndexedDB) still holds one — e.g. the repo selection was lost but the
+  // cached repoFileTree survived. Without this normalization every tree-based
+  // tool silently degraded: list_files answered "No files found" for the
+  // root, search_code's filename section went empty and write's existence
+  // guard stopped recognizing existing files, all while the system prompt
+  // advertised the cached tree. Fall back to the same source buildRepoMap
+  // and hasRepo consult so the prompt, tool availability and tool results
+  // always agree.
+  const effectiveFileTree = (fileTree && fileTree.length > 0)
+    ? fileTree
+    : (useCodeStore.getState().repoFileTree || []);
+
   switch (name) {
     case 'quick_look': {
       const path = normalizePath(args.path);
@@ -1222,19 +1280,31 @@ export async function executeTool(name, args, githubContext, fileTree = [], { ru
         }
       }
 
+      let fetchReason = null;
       if (!content && githubContext) {
         try {
-          content = await withTimeout(
-            fetchFileContent(githubContext.owner, githubContext.repo, path, githubContext.token, repoRefOf(githubContext)),
+          const detailed = await withTimeout(
+            fetchFileContentDetailed(githubContext.owner, githubContext.repo, path, githubContext.token, repoRefOf(githubContext)),
             TOOL_TIMEOUT_MS,
             `quick_look(${path})`,
           );
+          content = detailed.content;
+          if (!content) fetchReason = detailed.reason;
         } catch (err) {
           return { success: false, content: `Error reading ${path}: ${err.message}` };
         }
       }
 
-      if (!content) return { success: false, content: `File not found: ${path}` };
+      // No store entry and no GitHub answer — serve the cached copy (the same
+      // corpus search_code scans) instead of a false "File not found".
+      if (!content) {
+        content = await memContentFallback(storeId, path);
+      }
+      if (!content) {
+        const failure = fetchFailureMessage(path, fetchReason);
+        if (failure) return { success: false, content: failure };
+        return { success: false, content: `File not found: ${path}` };
+      }
 
       recordFileRead();
       await new Promise(r => setTimeout(r, 0));
@@ -1261,18 +1331,28 @@ export async function executeTool(name, args, githubContext, fileTree = [], { ru
           fullContent = joinChunks(chunks);
         }
       }
+      let fetchReason = null;
       if (!fullContent && githubContext) {
         try {
-          fullContent = await withTimeout(
-            fetchFileContent(githubContext.owner, githubContext.repo, path, githubContext.token, repoRefOf(githubContext)),
+          const detailed = await withTimeout(
+            fetchFileContentDetailed(githubContext.owner, githubContext.repo, path, githubContext.token, repoRefOf(githubContext)),
             TOOL_TIMEOUT_MS,
             `file_outline(${path})`,
           );
+          fullContent = detailed.content;
+          if (!fullContent) fetchReason = detailed.reason;
         } catch (err) {
           return { success: false, content: `Error reading ${path}: ${err.message}` };
         }
       }
-      if (!fullContent) return { success: false, content: `File not found: ${path}` };
+      if (!fullContent) {
+        fullContent = await memContentFallback(storeId, path);
+      }
+      if (!fullContent) {
+        const failure = fetchFailureMessage(path, fetchReason);
+        if (failure) return { success: false, content: failure };
+        return { success: false, content: `File not found: ${path}` };
+      }
       recordFileRead();
       await new Promise(r => setTimeout(r, 0));
       const outline = await generateFileOutline(fullContent, path);
@@ -1293,6 +1373,8 @@ export async function executeTool(name, args, githubContext, fileTree = [], { ru
 
       let fullContent = null;
       let refetched = false;
+      let servedFromMem = false;
+      let fetchReason = null;
       let hadStoreEntry = false;
       const entry = store.getEntry(storeId) || store.getEntry(altId);
       if (entry) {
@@ -1325,14 +1407,17 @@ export async function executeTool(name, args, githubContext, fileTree = [], { ru
 
       if (!fullContent && githubContext && !isStoragePath(path)) {
         try {
-          fullContent = await withTimeout(
-            fetchFileContent(githubContext.owner, githubContext.repo, path, githubContext.token, repoRefOf(githubContext)),
+          const detailed = await withTimeout(
+            fetchFileContentDetailed(githubContext.owner, githubContext.repo, path, githubContext.token, repoRefOf(githubContext)),
             TOOL_TIMEOUT_MS,
             `read_file(${path})`,
           );
+          fullContent = detailed.content;
           if (fullContent) {
             persistFileContent(storeId, path, svgAware(path, fullContent));
             refetched = true;
+          } else {
+            fetchReason = detailed.reason;
           }
         } catch (err) {
           return { success: false, content: hadStoreEntry ? `Error re-fetching ${path} from GitHub: ${err.message}` : `Error reading ${path}: ${err.message}` };
@@ -1378,7 +1463,17 @@ export async function executeTool(name, args, githubContext, fileTree = [], { ru
         }
       }
 
+      // No store entry, no GitHub answer and not a storage file — serve the
+      // cached copy (the same corpus search_code scans) instead of a false
+      // "File not found".
+      if (!fullContent && !isStoragePath(path)) {
+        fullContent = await memContentFallback(storeId, path);
+        if (fullContent) servedFromMem = true;
+      }
+
       if (!fullContent) {
+        const failure = fetchFailureMessage(path, fetchReason);
+        if (failure) return { success: false, content: failure };
         return { success: false, content: `File not found: ${path}` };
       }
 
@@ -1396,7 +1491,12 @@ export async function executeTool(name, args, githubContext, fileTree = [], { ru
       }
       const selectedLines = allLines.slice(startLine - 1, endLine);
       const numbered = selectedLines.map((line, i) => `${startLine + i}: ${line}`).join('\n');
-      const sectionLabel = `[Read ${path}: lines ${startLine}-${endLine} of ${totalLines}]${refetched ? ' [fetched fresh — store copy was stale]' : ''}`;
+      const sourceNote = refetched
+        ? ' [fetched fresh — store copy was stale]'
+        : servedFromMem
+          ? ' [served from cached repo contents]'
+          : '';
+      const sectionLabel = `[Read ${path}: lines ${startLine}-${endLine} of ${totalLines}]${sourceNote}`;
       const suffix = endLine < totalLines
         ? `\n\n(Use offset=${endLine + 1} to continue reading.)`
         : '\n\n(End of file)';
@@ -1405,7 +1505,7 @@ export async function executeTool(name, args, githubContext, fileTree = [], { ru
 
     case 'list_files': {
       const prefix = (args.path || '').replace(/^\//, '');
-      const files = fileTree.filter(f => {
+      const files = effectiveFileTree.filter(f => {
         if (prefix && !f.startsWith(prefix)) return false;
         return true;
       }).slice(0, 200);
@@ -1443,7 +1543,7 @@ export async function executeTool(name, args, githubContext, fileTree = [], { ru
         const nodeId = obj.merfolkData?.nodeId || '';
         const name = (obj.headerText || '').toLowerCase();
         // SVG plane objects keep their document as a storage upload rather than
-        // a repo path — surface the virtual uploads/…​.svg path so the agent can
+        // a repo path — surface the virtual uploads/….svg path so the agent can
         // discover and read_file/edit them like any other code file.
         const filePath = obj.merfolkData?.codeFilePath || obj.metadata?.codeFilePath
           || (isSvgPlaneObject(obj) ? storagePathFromSvgUrl(obj.metadata.svgUrl) : '');
@@ -1477,7 +1577,7 @@ export async function executeTool(name, args, githubContext, fileTree = [], { ru
       }
 
       // 3. File tree — filename matches
-      const matchingFiles = fileTree.filter(f => normalize(f).includes(pattern)).slice(0, 10);
+      const matchingFiles = effectiveFileTree.filter(f => normalize(f).includes(pattern)).slice(0, 10);
       for (const f of matchingFiles) {
         if (results.length >= MAX_RESULTS) break;
         results.push({ rank: 2, text: `${f}${sizeHint(f)}` });
@@ -1538,7 +1638,7 @@ export async function executeTool(name, args, githubContext, fileTree = [], { ru
       }
 
       if (results.length === 0) {
-        const fuzzyMatches = fileTree
+        const fuzzyMatches = effectiveFileTree
           .filter(f => normalize(f).includes(pattern.slice(0, 4)))
           .slice(0, 10);
         const hint = fuzzyMatches.length > 0
@@ -1744,6 +1844,13 @@ export async function executeTool(name, args, githubContext, fileTree = [], { ru
           return { success: false, content: `edit failed: could not load ${filePath}: ${err.message}` };
         }
       }
+      // No store entry and no GitHub/storage source — serve the cached copy
+      // (the same corpus search_code scans and read_file falls back to) so an
+      // edit never fails with "File not loaded" for a file the run can read.
+      if (!entry && !isStoragePath(filePath)) {
+        const memHit = await memContentFallback(storeId, filePath);
+        if (memHit) entry = store.getEntry(storeId);
+      }
       if (!entry) {
         return { success: false, content: `File not loaded: ${filePath}. Use read_file("${filePath}") first to load it into memory.` };
       }
@@ -1947,7 +2054,7 @@ export async function executeTool(name, args, githubContext, fileTree = [], { ru
       if (isStoragePath(filePath)) {
         return { success: false, content: `write rejected: "${filePath}" is a storage upload (an SVG plane document), not a repository file. Use the edit tool to change its content.` };
       }
-      const existingFile = fileTree.some(f => f === filePath);
+      const existingFile = effectiveFileTree.some(f => f === filePath) || !!repoFileContentFor(filePath);
       const storeId = `repo:${filePath}`;
       const existsInStore = !!store.getEntry(storeId) || !!store.getEntry(`github:${filePath}`);
       if (existingFile || existsInStore) {
@@ -1964,7 +2071,7 @@ export async function executeTool(name, args, githubContext, fileTree = [], { ru
         // them outside the editable store). A fabricated root directory is
         // still rejected.
         const rootSegment = filePath.split('/')[0];
-        const rootKnown = fileTree.length === 0 || fileTree.some((f) => f.split('/')[0] === rootSegment);
+        const rootKnown = effectiveFileTree.length === 0 || effectiveFileTree.some((f) => f.split('/')[0] === rootSegment);
         if (!rootKnown) {
           return {
             success: false,
@@ -2030,7 +2137,7 @@ export async function executeTool(name, args, githubContext, fileTree = [], { ru
           tools: computeSubAgentTools(),
           systemPrompt: SUB_AGENT_SYSTEM_PROMPT,
           githubContext,
-          fileTree,
+          fileTree: effectiveFileTree,
           depth: depth + 1,
         });
         console.log(`[SubAgent] Sub-agent returned ${subResult.length} chars`);

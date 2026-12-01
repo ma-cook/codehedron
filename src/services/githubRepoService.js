@@ -157,6 +157,24 @@ export const fetchRepositories = async (_token) => {
  * @returns {Promise<string|null>} - File content or null if failed
  */
 export const fetchFileContent = async (owner, repoName, filePath, _token, ref) => {
+  const { content } = await fetchFileContentCore(owner, repoName, filePath, ref);
+  return content;
+};
+
+/**
+ * Read-side variant used by the tool executor: like fetchFileContent, but
+ * returns WHY a fetch failed (`reason`: 'not-found' | 'rate-limited' |
+ * 'timeout' | 'error') so tool results can tell the model the truth. Every
+ * failure used to collapse into a null return, which the executor reported as
+ * "File not found" — sending the model path-guessing for files that exist
+ * whenever the proxy was rate-limited or slow.
+ *
+ * @returns {Promise<{content: string|null, reason: string, status?: number}>}
+ */
+export const fetchFileContentDetailed = async (owner, repoName, filePath, _token, ref) =>
+  fetchFileContentCore(owner, repoName, filePath, ref);
+
+const fetchFileContentCore = async (owner, repoName, filePath, ref) => {
   const fetchTimeout = (ms) => {
     const c = new AbortController();
     const id = setTimeout(() => c.abort(), ms);
@@ -176,7 +194,7 @@ export const fetchFileContent = async (owner, repoName, filePath, _token, ref) =
         const text = await res.text();
         githubFetchStats.cdnRequests += 1;
         githubFetchStats.bytesFetched += text.length;
-        return text;
+        return { content: text, reason: 'ok' };
       }
     } catch {
       rawT.clear();
@@ -197,23 +215,32 @@ export const fetchFileContent = async (owner, repoName, filePath, _token, ref) =
     apiT.clear();
 
     if (!response.ok) {
-      if (response.status === 404) return null; // file not found
+      if (response.status === 404) return { content: null, reason: 'not-found' }; // file not found
       console.warn(`⚠️  GitHub API error for ${filePath}: ${response.status}`);
-      return null;
+      return { content: null, reason: 'error', status: response.status };
     }
 
     // Get the raw text content
     const apiText = await response.text();
     githubFetchStats.bytesFetched += apiText.length;
-    return apiText;
+    return { content: apiText, reason: 'ok' };
   } catch (error) {
     apiT.clear();
     if (error.name === 'AbortError') {
       console.warn(`⏱️  Timeout fetching ${filePath} after 30s`);
-      return null;
+      return { content: null, reason: 'timeout' };
+    }
+    // fetchWithRetry throws `GitHub API error: <status> <text>` once its
+    // 429/403 retries are exhausted — surface the status so the caller can
+    // tell a rate limit apart from a genuine 404.
+    const statusMatch = /GitHub API error: (\d+)/.exec(error.message || '');
+    const status = statusMatch ? parseInt(statusMatch[1], 10) : undefined;
+    if (status === 429 || status === 403) {
+      console.warn(`⚠️  Rate-limited fetching ${filePath}:`, error.message);
+      return { content: null, reason: 'rate-limited', status };
     }
     console.warn(`⚠️  Error fetching ${filePath}:`, error.message);
-    return null;
+    return { content: null, reason: 'error', status };
   }
 };
 

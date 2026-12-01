@@ -7,7 +7,7 @@ import {
   hydrateServerResult,
   isLocalFallbackError,
 } from '../services/durableScan';
-import { saveScanSession } from '../services/scanJobSession';
+import { saveScanSession, loadScanSession } from '../services/scanJobSession';
 import { buildZenMessages, buildCodeGenMessages, fetchRepoContext, populateContentStoreWorker, getProviderCooldownRemainingMs } from '../services/zenService';
 import { sendWithRetrieval, getContentStore, waitForContentStoreHydration } from '../services/context';
 import { getEditedFileSnapshots } from '../services/context/toolExecutor';
@@ -960,8 +960,35 @@ const SpaceChat = ({ spaceId, user, isOpen, onClose, onCreateObject, onDiagramGe
 
     try {
       let repoContext = null;
-      if (selectedRepo && selectedBranch) {
-        const _cs = useCodeStore.getState();
+      // Effective repo selection. A reload can lose the per-space localStorage
+      // selection (selectedRepo/selectedBranch) while the IndexedDB caches
+      // (repoFileTree/repoFileContents) survive. Without a connection the run
+      // served a half-broken tool environment: search_code kept working off
+      // the cached corpus while read_file/list_files answered "not found" and
+      // no push was possible. When the durable scan session still knows the
+      // repo, rebuild the connection from it (same source UIOverlay's resume
+      // path uses) so reads and commits work again.
+      let effRepo = selectedRepo;
+      let effBranch = selectedBranch;
+      let repoSource = effRepo && effBranch ? 'connected' : 'none';
+      const _cs = useCodeStore.getState();
+      if ((!effRepo || !effBranch) && (_cs.repoFileTree?.length ?? 0) > 0) {
+        const scanSession = loadScanSession(spaceId);
+        if (scanSession?.repoOwner && scanSession?.repoName && isGithubAuthenticated()) {
+          effRepo = {
+            owner: { login: scanSession.repoOwner },
+            name: scanSession.repoName,
+            default_branch: scanSession.branch || 'main',
+          };
+          effBranch = scanSession.branch || 'main';
+          repoSource = `rebuilt from scan session (${scanSession.repoOwner}/${scanSession.repoName})`;
+          try {
+            useCodeStore.getState().setSelectedRepo(effRepo);
+            useCodeStore.getState().setSelectedBranch(effBranch);
+          } catch { /* persistence best-effort — the run works either way */ }
+        }
+      }
+      if (effRepo && effBranch) {
         // The search corpus lives in the content store (persisted to IndexedDB).
         // If it already holds repo: entries, we don't need to re-fetch the
         // contents from GitHub just to search — reuse the cached tree.
@@ -990,23 +1017,54 @@ const SpaceChat = ({ spaceId, user, isOpen, onClose, onCreateObject, onDiagramGe
               .catch((err) => console.warn('[CodeSend] populateContentStoreWorker failed:', err));
           }
         } else {
-          const owner = selectedRepo.owner?.login || selectedRepo.owner;
-          const repoName = selectedRepo.name;
-          const branchName = selectedBranch;
+          const owner = effRepo.owner?.login || effRepo.owner;
+          const repoName = effRepo.name;
+          const branchName = effBranch;
           console.log(_cs.repoFileTree
             ? '[CodeSend] Cached tree present but contents empty — refetching repo context from GitHub...'
             : '[CodeSend] Fetching repo context from GitHub...');
-          repoContext = await fetchRepoContext(owner, repoName, branchName);
-          useCodeStore.getState().setRepoContext(repoContext.fileTree, repoContext.fileContents);
-          console.log(`[CodeSend] Fetched: ${repoContext.fileTree.length} files, ${Object.keys(repoContext.fileContents).length} contents`);
-          // Rebuild + persist the search corpus (IndexedDB) so search_code has
-          // full-text to scan even when no scan has run yet. Fire-and-forget.
-          if (Object.keys(repoContext.fileContents).length > 0) {
-            populateContentStoreWorker(repoContext.fileContents, null)
-              .catch((err) => console.warn('[CodeSend] populateContentStoreWorker failed:', err));
+          repoContext = await fetchRepoContext(undefined, owner, repoName, branchName);
+          if (repoContext.fileTree.length > 0) {
+            useCodeStore.getState().setRepoContext(repoContext.fileTree, repoContext.fileContents);
+            console.log(`[CodeSend] Fetched: ${repoContext.fileTree.length} files, ${Object.keys(repoContext.fileContents).length} contents`);
+            // Rebuild + persist the search corpus (IndexedDB) so search_code has
+            // full-text to scan even when no scan has run yet. Fire-and-forget.
+            if (Object.keys(repoContext.fileContents).length > 0) {
+              populateContentStoreWorker(repoContext.fileContents, null)
+                .catch((err) => console.warn('[CodeSend] populateContentStoreWorker failed:', err));
+            }
+          } else if ((_cs.repoFileTree?.length ?? 0) > 0) {
+            // The fetch errored (network/rate-limit). Keep the cached tree
+            // instead of clobbering it with an empty one — wiping the cache
+            // here used to permanently break the cached-context path.
+            console.warn(`[CodeSend] Repo refetch failed (${repoContext.error || 'empty tree'}) — serving the cached tree (${_cs.repoFileTree.length} files) instead`);
+            repoContext = {
+              fileTree: _cs.repoFileTree,
+              fileContents: _cs.repoFileContents || {},
+              fileSizes: _cs.fileSizes || null,
+            };
+          } else {
+            console.warn(`[CodeSend] Repo refetch failed (${repoContext.error || 'empty tree'}) — no cached tree to fall back on`);
           }
         }
+      } else if ((_cs.repoFileTree?.length ?? 0) > 0) {
+        // No repo connection and no scan session to rebuild one from: still
+        // serve the cached tree/contents so the system prompt, tool
+        // availability and tool results agree (read_file/file_outline/list_files
+        // fall back to this same cache in the tool layer). Pushes stay
+        // unavailable until a repo is reconnected in the UI.
+        repoContext = {
+          fileTree: _cs.repoFileTree,
+          fileContents: _cs.repoFileContents || {},
+          fileSizes: _cs.fileSizes || null,
+        };
+        repoSource = 'cache-only (no repo connection — commits unavailable)';
+        if (Object.keys(_cs.repoFileContents || {}).length > 0) {
+          populateContentStoreWorker(_cs.repoFileContents, null)
+            .catch((err) => console.warn('[CodeSend] populateContentStoreWorker failed:', err));
+        }
       }
+      console.log(`[CodeSend] repoContext: ${repoContext ? `${repoContext.fileTree?.length || 0} files` : 'null'}; repo connection: ${repoSource}`);
 
       console.log('[CodeSend] Building code gen messages...');
       const workflowCtx = buildWorkflowContext(spaceId, user?.uid || user?.sub);
@@ -1021,10 +1079,10 @@ const SpaceChat = ({ spaceId, user, isOpen, onClose, onCreateObject, onDiagramGe
       const systemLen = codeGenMessages[0]?.content?.length || 0;
       console.log(`[CodeSend] Messages built. System message: ${systemLen} chars`);
 
-      const githubContext = selectedRepo && selectedBranch ? {
-        owner: selectedRepo.owner?.login || selectedRepo.owner,
-        repo: selectedRepo.name,
-        branch: selectedBranch,
+      const githubContext = effRepo && effBranch ? {
+        owner: effRepo.owner?.login || effRepo.owner,
+        repo: effRepo.name,
+        branch: effBranch,
         token: null,
         commitSha: getSpaceCommitSha(spaceId),
       } : null;
@@ -1101,7 +1159,7 @@ const SpaceChat = ({ spaceId, user, isOpen, onClose, onCreateObject, onDiagramGe
       // at the start of the next run.
       const editedSnapshots = new Map(getEditedFileSnapshots());
 
-      if (mergedBlocks.length > 0 && selectedRepo && selectedBranch) {
+      if (mergedBlocks.length > 0 && effRepo && effBranch) {
         // The code-gen prompt requires SEARCH/REPLACE markers for existing
         // files. Apply them against the current file content here so the
         // pending-change diff shows the real edit (imports preserved) instead
@@ -1111,10 +1169,10 @@ const SpaceChat = ({ spaceId, user, isOpen, onClose, onCreateObject, onDiagramGe
         const repoFileTree = repoContext?.fileTree || [];
         const appliedBlocks = [];
         const fetchRepoFile = async (filePath, ref) => {
-          const owner = selectedRepo.owner?.login || selectedRepo.owner;
+          const owner = effRepo.owner?.login || effRepo.owner;
           if (!owner) return null;
           try {
-            return await fetchFileContent(owner, selectedRepo.name, filePath, undefined, ref);
+            return await fetchFileContent(owner, effRepo.name, filePath, undefined, ref);
           } catch {
             return null;
           }
@@ -1797,7 +1855,7 @@ const SpaceChat = ({ spaceId, user, isOpen, onClose, onCreateObject, onDiagramGe
         const owner = repo.owner?.login || repo.owner;
         const repoName = repo.name;
         const branch = selectedBranch || repo.default_branch || 'main';
-        fetchRepoContext(owner, repoName, branch)
+        fetchRepoContext(undefined, owner, repoName, branch)
           .then(ctx => {
             const applyContext = async () => {
               // Prefer the scan's own (more complete) file bodies — matching
