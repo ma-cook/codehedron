@@ -4,15 +4,21 @@ let nextId = 1;
 
 const useDialogStore = create((set, get) => ({
   confirmState: null,
+  promptState: null,
   toasts: [],
 
   requestConfirm: (options = {}) =>
     new Promise((resolve) => {
+      const currentPrompt = get().promptState;
+      if (currentPrompt) {
+        currentPrompt.resolve(null);
+      }
       const current = get().confirmState;
       if (current) {
         current.resolve(false);
       }
       set({
+        promptState: null,
         confirmState: {
           id: nextId++,
           title: options.title || 'Are you sure?',
@@ -32,6 +38,39 @@ const useDialogStore = create((set, get) => ({
     set({ confirmState: null });
   },
 
+  requestPrompt: (options = {}) =>
+    new Promise((resolve) => {
+      const current = get().promptState;
+      if (current) {
+        current.resolve(null);
+      }
+      const currentConfirm = get().confirmState;
+      if (currentConfirm) {
+        currentConfirm.resolve(false);
+      }
+      set({
+        confirmState: null,
+        promptState: {
+          id: nextId++,
+          title: options.title || 'Enter a name',
+          message: options.message || '',
+          label: options.label || 'Name',
+          placeholder: options.placeholder || '',
+          initialValue: options.initialValue || '',
+          confirmLabel: options.confirmLabel || 'Save',
+          cancelLabel: options.cancelLabel || 'Cancel',
+          resolve,
+        },
+      });
+    }),
+
+  resolvePrompt: (value) => {
+    const state = get().promptState;
+    if (!state) return;
+    state.resolve(typeof value === 'string' ? value : null);
+    set({ promptState: null });
+  },
+
   pushToast: (toast) => {
     const id = nextId++;
     set((state) => ({
@@ -47,6 +86,8 @@ const useDialogStore = create((set, get) => ({
 }));
 
 export const confirmDialog = (options) => useDialogStore.getState().requestConfirm(options);
+
+export const promptDialog = (options) => useDialogStore.getState().requestPrompt(options);
 
 export const notify = (message, options = {}) => {
   const duration = options.duration ?? 4000;

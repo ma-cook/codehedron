@@ -18,10 +18,13 @@
 import * as THREE from 'three';
 import useSvgDrawStore from '../stores/svgDrawStore';
 import useObjectsStore from '../stores/objectsStore';
+import usePlaneStore from '../stores/planeStore';
 import useAuthStore from '../stores/authStore';
 import useSpaceManagerStore from '../stores/spaceManagerStore';
+import { promptDialog } from '../stores/dialogStore';
 import { buildSvgDocument } from './svgBuilder';
 import { uploadSvgToStorage } from './storageService';
+import { saveObjectToCell } from './spatialObjectsService';
 import {
   SVG_PLANE_OBJECT_TYPE,
   nextSvgPlaneIndex,
@@ -123,4 +126,100 @@ export async function saveSvgPlane({ fileName } = {}) {
   }
 
   return { id, svgUrl, index, position, elementCount: committed.length };
+}
+
+/**
+ * Save the current drawing onto an existing regular `plane` object.
+ *
+ * The SVG is uploaded like saveSvgPlane, but instead of creating a new
+ * svg_plane object the drawing is attached to the plane (`svgUrl`,
+ * `svgCanvasSize`, `svgDrawData`). When the plane has no header text, the user
+ * is prompted for a name; that name becomes the plane's header.
+ *
+ * @param {string} planeId - id of the target `plane` object.
+ * @param {object} [options]
+ * @param {string} [options.fileName] Optional storage file name.
+ * @returns {Promise<{svgUrl: string, headerText: string, elementCount: number}|null>}
+ *   null when the user cancels the name prompt.
+ * @throws Error with a user-facing message when the drawing is empty, the
+ *   user/space/plane is missing, or the upload fails.
+ */
+export async function saveSvgToPlane(planeId, { fileName } = {}) {
+  const { elements, draft, canvasSize } = useSvgDrawStore.getState();
+  const committed = draft ? [...elements, draft] : elements;
+  if (!committed.length) {
+    throw new Error('Nothing to save — the drawing is empty.');
+  }
+
+  const user = useAuthStore.getState().user;
+  const spaceId =
+    useSpaceManagerStore.getState().currentSpaceId || window.currentSpaceId;
+  if (!user || !spaceId) {
+    throw new Error('Open a space (and sign in) before saving a drawing.');
+  }
+
+  const objectsStore = useObjectsStore.getState();
+  const plane = (objectsStore.objects || []).find((obj) => obj.id === planeId);
+  if (!plane) {
+    throw new Error('The target plane no longer exists.');
+  }
+  if (plane.type !== 'plane') {
+    throw new Error('Drawings can only be saved onto a plane.');
+  }
+
+  let headerText = String(
+    plane.headerText || usePlaneStore.getState().getPlane(planeId)?.headerText || ''
+  ).trim();
+  if (!headerText) {
+    const name = await promptDialog({
+      title: 'Name your drawing',
+      message: 'This name becomes the header of the plane.',
+      label: 'Drawing name',
+      placeholder: 'Untitled drawing',
+      confirmLabel: 'Save drawing',
+    });
+    if (name == null) return null;
+    headerText = name.trim();
+    if (!headerText) return null;
+  }
+
+  // Snapshot the elements so the persisted object never holds references into
+  // the drawing store (which is reset when the editor closes).
+  const drawData = {
+    elements: JSON.parse(JSON.stringify(committed)),
+    canvasSize: { width: canvasSize.width, height: canvasSize.height },
+  };
+
+  const svg = buildSvgDocument(committed, canvasSize, { title: headerText });
+  const svgUrl = await uploadSvgToStorage(svg, user.uid, spaceId, fileName);
+
+  const updated = {
+    ...plane,
+    svgUrl,
+    svgCanvasSize: drawData.canvasSize,
+    svgElementCount: drawData.elements.length,
+    svgDrawData: drawData,
+    headerText,
+    imageUrl: null,
+  };
+
+  objectsStore.setObjects(
+    (objectsStore.objects || []).map((obj) =>
+      obj.id === planeId ? updated : obj
+    )
+  );
+  usePlaneStore.getState().updatePlane(planeId, {
+    headerText,
+    // The SVG replaces any uploaded image on the plane surface.
+    imageUrl: null,
+  });
+
+  const spaceOwnerId = window.currentSpaceOwner || user.uid;
+  await saveObjectToCell(spaceOwnerId, spaceId, updated, { force: true });
+
+  return {
+    svgUrl,
+    headerText,
+    elementCount: drawData.elements.length,
+  };
 }

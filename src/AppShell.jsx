@@ -3,6 +3,7 @@ import LandingApp from './landing/LandingApp';
 import DiagramApp from './App.jsx';
 import SharedCanvas from './components/SharedCanvas';
 import DialogHost from './components/DialogHost';
+import SvgDrawOverlay2D from './components/SvgDrawOverlay2D';
 import useSceneStore from './stores/sceneStore';
 import useObjectsStore from './stores/objectsStore';
 import useConnectionStore from './stores/connectionStore';
@@ -11,6 +12,7 @@ import useCodeStore from './stores/codeStore';
 import useSpatialManagerStore from './stores/spatialManagerStore';
 import useAuthStore from './stores/authStore';
 import useSpaceManagerStore from './stores/spaceManagerStore';
+import useSvgDrawStore from './stores/svgDrawStore';
 import { getContentStore } from './services/context/contentStore';
 import { clearAllCellCaches } from './services/cellObjectCache';
 import {
@@ -54,6 +56,7 @@ const AppShell = () => {
   const landingScene = useSceneStore((s) => s.landingScene);
   const diagramScene = useSceneStore((s) => s.diagramScene);
   const onDiagramPointerMissed = useSceneStore((s) => s.onDiagramPointerMissed);
+  const svgEditorOpen = useSvgDrawStore((s) => s.editorOpen);
 
   // Check URL on mount — if spaceId/space/code exists, go straight to diagram
   useEffect(() => {
@@ -86,6 +89,7 @@ const AppShell = () => {
     useDiagramStore.getState().clear();
     useCodeStore.getState().reset();
     useSpatialManagerStore.getState().resetSpatialManager();
+    useSvgDrawStore.getState().closeEditor();
     clearAllCellCaches();
     try { getContentStore().clear(); } catch { /* singleton may not exist */ }
     window.history.pushState({}, '', window.location.pathname);
@@ -166,6 +170,8 @@ const AppShell = () => {
 
   useEffect(() => {
     const handlePopState = () => {
+      // Drawing editors belong to the space that opened them.
+      useSvgDrawStore.getState().closeEditor();
       setPageIndexable(isIndexableLocation());
       const params = new URLSearchParams(window.location.search);
       if (params.get('spaceId') || params.get('space') || params.get('code')) {
@@ -230,6 +236,7 @@ const AppShell = () => {
       </div>
 
       <DialogHost />
+      {svgEditorOpen && <SvgDrawOverlay2D fullPage />}
     </>
   );
 };

@@ -32,6 +32,20 @@ function makeElementId() {
   return `el-${Date.now().toString(36)}-${nextElementId++}`;
 }
 
+// Deep-clone a persisted element list so the store never mutates (or keeps
+// references to) the element objects stored on the scene object.
+function cloneSvgElements(elements) {
+  if (!Array.isArray(elements)) return [];
+  try {
+    const cloned = JSON.parse(JSON.stringify(elements));
+    return Array.isArray(cloned)
+      ? cloned.filter((el) => el && typeof el === 'object')
+      : [];
+  } catch {
+    return [];
+  }
+}
+
 // ---------------------------------------------------------------------------
 // Serialization
 //
@@ -73,6 +87,13 @@ const useSvgDrawStore = create((set, get) => ({
   // Logical canvas size the SVG viewBox is derived from.
   canvasSize: { ...DEFAULT_CANVAS_SIZE },
 
+  // --- plane-targeted editor session --------------------------------------
+  // When editorOpen is true the overlay is mounted full-page and saves into
+  // editorTargetPlaneId (a regular `plane` object) instead of creating a new
+  // svg_plane object.
+  editorOpen: false,
+  editorTargetPlaneId: null,
+
   // --- tool / settings ----------------------------------------------------
 
   setTool: (tool) => {
@@ -107,6 +128,48 @@ const useSvgDrawStore = create((set, get) => ({
     const w = Math.max(1, Math.round(Number(width) || DEFAULT_CANVAS_SIZE.width));
     const h = Math.max(1, Math.round(Number(height) || DEFAULT_CANVAS_SIZE.height));
     set({ canvasSize: { width: w, height: h } });
+  },
+
+  // --- plane-targeted editor session --------------------------------------
+
+  // Open the editor for a plane. When `drawing` carries persisted editor
+  // elements (svgDrawData on the plane), they are restored for further
+  // editing; otherwise the canvas starts blank.
+  openEditorForPlane: (planeId, drawing = null) => {
+    if (!planeId) return;
+    if (drawing && Array.isArray(drawing.elements) && drawing.elements.length) {
+      get().loadDrawing(drawing);
+    } else {
+      get().resetDrawing();
+    }
+    set({ editorOpen: true, editorTargetPlaneId: planeId });
+  },
+
+  closeEditor: () => {
+    get().resetDrawing();
+    set({ editorOpen: false, editorTargetPlaneId: null });
+  },
+
+  // Replace the current drawing with a previously saved element list.
+  loadDrawing: ({ elements, canvasSize } = {}) => {
+    set({
+      elements: cloneSvgElements(elements),
+      draft: null,
+      history: [],
+      future: [],
+    });
+    get().setCanvasSize(canvasSize?.width, canvasSize?.height);
+  },
+
+  // Drop the current drawing and return to the default blank canvas.
+  resetDrawing: () => {
+    set({
+      elements: [],
+      draft: null,
+      history: [],
+      future: [],
+      canvasSize: { ...DEFAULT_CANVAS_SIZE },
+    });
   },
 
   // --- drawing ------------------------------------------------------------

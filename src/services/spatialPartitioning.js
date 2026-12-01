@@ -554,6 +554,10 @@ export const addObjectToCell = async (userId, spaceId, objectData) => {
     const METADATA_KEYS = [
       'merfolkData', 'faceColors', 'faceTexts', 'faceTextStyles', 'textStyle',
       'headerStyle', 'size', 'lineColor', 'lineThickness', 'borderColor', 'borderStyle',
+      // SVG drawing/plane fields (not dedicated DB columns — they survive the
+      // round-trip through the metadata JSONB blob only).
+      'svgUrl', 'svgCanvasSize', 'svgDrawData', 'svgElementCount',
+      'svgGridIndex', 'svgGridOrigin', 'svgShowHeader', 'svgHeaderText',
     ];
     const metadata = { ...(objectData.metadata || {}) };
     for (const key of METADATA_KEYS) {
@@ -782,7 +786,7 @@ export const getObjectsFromCells = async (userId, spaceId, cellCoords) => {
     objects.forEach((objectData) => {
       if (objectData.metadata) {
         const meta = typeof objectData.metadata === 'string' ? JSON.parse(objectData.metadata) : objectData.metadata;
-        for (const key of ['merfolkData', 'faceColors', 'faceTexts', 'faceTextStyles', 'textStyle', 'headerStyle', 'size', 'lineColor', 'lineThickness', 'borderColor', 'borderStyle']) {
+        for (const key of ['merfolkData', 'faceColors', 'faceTexts', 'faceTextStyles', 'textStyle', 'headerStyle', 'size', 'lineColor', 'lineThickness', 'borderColor', 'borderStyle', 'svgUrl', 'svgCanvasSize', 'svgDrawData', 'svgElementCount', 'svgGridIndex', 'svgGridOrigin', 'svgShowHeader', 'svgHeaderText']) {
           if (meta[key] !== undefined && objectData[key] === undefined) {
             objectData[key] = meta[key];
           }

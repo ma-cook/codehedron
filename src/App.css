@@ -67,6 +67,43 @@ canvas {
   color: #fff;
 }
 
+/* Full-page editor (plane Draw button): backdrop above R3F Html overlays,
+   below the dialog/toast layers (DialogHost.css). */
+.svg-draw-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 16777275;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  background: rgba(4, 6, 10, 0.78);
+  backdrop-filter: blur(4px);
+  -webkit-backdrop-filter: blur(4px);
+  pointer-events: auto;
+}
+
+.svg-draw-overlay--fullpage {
+  position: relative;
+  top: auto;
+  right: auto;
+  width: min(1040px, calc(100vw - 32px));
+  max-height: calc(100vh - 48px);
+  overflow-y: auto;
+  padding: 14px;
+  box-shadow: 0 30px 90px rgba(0, 0, 0, 0.55);
+}
+
+.svg-draw-overlay--fullpage .svg-draw-code {
+  max-height: 200px;
+}
+
+.svg-draw-close:hover:not(:disabled) {
+  background: #ff4d4f;
+  border-color: #ff4d4f;
+  color: #fff;
+}
+
 /* --- toolbar: tools left, undo/redo/clear right --- */
 .svg-draw-toolbar {
   display: flex;

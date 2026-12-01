@@ -32,6 +32,10 @@ const FaceUI = React.memo(
     isScreenSharing = false, // Add screen sharing state
     onPinToggle, // Pin webcam to UI overlay
     isPinned = false, // Whether this plane's webcam is pinned
+    onDrawToggle, // Open the SVG editor for this plane
+    onAnimateToggle, // Play/stop the plane's SVG animation
+    hasSvg = false, // Whether the plane has an SVG attached
+    isAnimating = false, // Whether the plane's SVG is currently playing
   }) => {
     // Get menu state from store
     const faceId = face?.id || 'default';
@@ -118,6 +122,19 @@ const FaceUI = React.memo(
     const tools = isPlane
       ? [
           ...baseTools,
+          { name: 'draw', icon: '✏️', title: 'Draw SVG on this plane' },
+          ...(hasSvg
+            ? [
+                {
+                  name: 'animate',
+                  icon: isAnimating ? '⏹' : '▶',
+                  active: isAnimating,
+                  title: isAnimating
+                    ? 'Stop SVG animation'
+                    : 'Play SVG animation',
+                },
+              ]
+            : []),
           { name: 'transform', icon: '✥' },
           { name: 'resize', icon: '↔' }, // Add resize button
           { name: 'border', icon: '▢' }, // Add border tool for planes
@@ -203,6 +220,12 @@ const FaceUI = React.memo(
           input.click();
           break;
         }
+        case 'draw':
+          onDrawToggle?.();
+          break;
+        case 'animate':
+          onAnimateToggle?.();
+          break;
         case 'webcam': // Handle webcam toggle
           onWebcamToggle?.();
           break;
@@ -274,7 +297,8 @@ const FaceUI = React.memo(
                     : {}
                 }
                 title={
-                  tool.name === 'webcam'
+                  tool.title ||
+                  (tool.name === 'webcam'
                     ? webcamActive
                       ? isBroadcasting
                         ? `Broadcasting`
@@ -285,14 +309,16 @@ const FaceUI = React.memo(
                       ? isScreenSharing
                         ? 'Stop Screen Share'
                         : 'Disable Screen Share'
-                      : 'Share Screen'                    : tool.name === 'pin'
+                      : 'Share Screen'
+                    : tool.name === 'pin'
                     ? isPinned
                       ? 'Unpin Webcam'
-                      : 'Pin Webcam to Overlay'                    : tool.name === 'image'
+                      : 'Pin Webcam to Overlay'
+                    : tool.name === 'image'
                     ? 'Upload Image'
                     : tool.name === 'eye'
                     ? 'Look at this object'
-                    : tool.name
+                    : tool.name)
                 }
               >
                 {tool.icon}
@@ -382,7 +408,10 @@ const FaceUI = React.memo(
       prevProps.screenShareActive === nextProps.screenShareActive &&
       prevProps.isBroadcasting === nextProps.isBroadcasting &&
       prevProps.isScreenSharing === nextProps.isScreenSharing &&
-      prevProps.isPinned === nextProps.isPinned
+      prevProps.isPinned === nextProps.isPinned &&
+      prevProps.hasSvg === nextProps.hasSvg &&
+      prevProps.isAnimating === nextProps.isAnimating &&
+      prevProps.svgUrl === nextProps.svgUrl
     );
   }
 );

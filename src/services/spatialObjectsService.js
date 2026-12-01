@@ -199,9 +199,11 @@ const computeNonPositionFingerprint = (obj) => {
 };
 
 /**
- * Save object to the appropriate cell based on its position
+ * Save object to the appropriate cell based on its position.
+ * Pass `{ force: true }` to bypass the per-object throttle for one-shot saves
+ * that must not be dropped (e.g. attaching an SVG to a plane).
  */
-export const saveObjectToCell = async (userId, spaceId, object) => {
+export const saveObjectToCell = async (userId, spaceId, object, { force = false } = {}) => {
   // Check if we're still in initial loading phase - no saves during app startup
   if (getIsInitialLoading()) {
     return;
@@ -257,7 +259,7 @@ export const saveObjectToCell = async (userId, spaceId, object) => {
       throttleTime = 200;
     }
 
-    if (now - lastUpdateTime < throttleTime) {
+    if (!force && now - lastUpdateTime < throttleTime) {
       // console.log(`[SaveDebug] Throttled save for object ${objectId}. Last update: ${lastUpdateTime}, Now: ${now}, Diff: ${now - lastUpdateTime}, Throttle: ${throttleTime}`);
       return;
     }
@@ -711,7 +713,7 @@ export const subscribeToSpatialObjects = (
       for (const obj of objects) {
         if (obj.metadata) {
           const meta = typeof obj.metadata === 'string' ? JSON.parse(obj.metadata) : obj.metadata;
-          for (const key of ['merfolkData', 'faceColors', 'faceTexts', 'faceTextStyles', 'textStyle', 'headerStyle', 'size', 'lineColor', 'lineThickness', 'borderColor', 'borderStyle']) {
+          for (const key of ['merfolkData', 'faceColors', 'faceTexts', 'faceTextStyles', 'textStyle', 'headerStyle', 'size', 'lineColor', 'lineThickness', 'borderColor', 'borderStyle', 'svgUrl', 'svgCanvasSize', 'svgDrawData', 'svgElementCount', 'svgGridIndex', 'svgGridOrigin', 'svgShowHeader', 'svgHeaderText']) {
             if (meta[key] !== undefined && obj[key] === undefined) {
               obj[key] = meta[key];
             }

@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { HexColorPicker } from 'react-colorful';
 import useSvgDrawStore from '../stores/svgDrawStore';
-import { notify } from '../stores/dialogStore';
+import useDialogStore, { notify } from '../stores/dialogStore';
 import { buildSvgDocument } from '../services/svgBuilder';
-import { saveSvgPlane } from '../services/svgPlaneService';
+import { saveSvgPlane, saveSvgToPlane } from '../services/svgPlaneService';
 
 // ---------------------------------------------------------------------------
 // SvgDrawOverlay2D — drawing panel for SVG spaces.
@@ -114,7 +114,7 @@ function renderSvgElement(el, isDraft) {
   }
 }
 
-const SvgDrawOverlay2D = () => {
+const SvgDrawOverlay2D = ({ fullPage = false } = {}) => {
   // Store slices (narrow selectors keep redraws cheap while drawing).
   const tool = useSvgDrawStore((s) => s.tool);
   const toolSettings = useSvgDrawStore((s) => s.toolSettings);
@@ -123,6 +123,8 @@ const SvgDrawOverlay2D = () => {
   const canvasSize = useSvgDrawStore((s) => s.canvasSize);
   const historyLen = useSvgDrawStore((s) => s.history.length);
   const futureLen = useSvgDrawStore((s) => s.future.length);
+  const editorTargetPlaneId = useSvgDrawStore((s) => s.editorTargetPlaneId);
+  const closeEditor = useSvgDrawStore((s) => s.closeEditor);
 
   const setTool = useSvgDrawStore((s) => s.setTool);
   const setToolColor = useSvgDrawStore((s) => s.setToolColor);
@@ -140,6 +142,9 @@ const SvgDrawOverlay2D = () => {
   const [dragging, setDragging] = useState(false);
   const [textPlacement, setTextPlacement] = useState(null); // { x, y, value }
   const [saving, setSaving] = useState(false);
+  const [viewportWidth, setViewportWidth] = useState(() =>
+    typeof window === 'undefined' ? 1024 : window.innerWidth
+  );
 
   const svgRef = useRef(null);
 
@@ -147,7 +152,10 @@ const SvgDrawOverlay2D = () => {
   const isTextTool = tool === 'text';
   const sizeRange = isTextTool ? SIZE_RANGE.text : SIZE_RANGE.stroke;
 
-  const scale = CANVAS_DISPLAY_WIDTH / canvasSize.width;
+  const displayWidth = fullPage
+    ? Math.min(900, Math.max(220, Math.round(viewportWidth * 0.68)))
+    : CANVAS_DISPLAY_WIDTH;
+  const scale = displayWidth / canvasSize.width;
   const displayHeight = Math.round(canvasSize.height * scale);
 
   // Live SVG syntax: committed + in-progress draft, serialized through the
@@ -157,22 +165,38 @@ const SvgDrawOverlay2D = () => {
     [elements, draft, canvasSize]
   );
 
+  // Keep the full-page canvas responsive to window resizes.
+  useEffect(() => {
+    if (!fullPage) return undefined;
+    const onResize = () => setViewportWidth(window.innerWidth);
+    onResize();
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, [fullPage]);
+
   // --- save flow ------------------------------------------------------------
 
-  // Save the drawing as an SVG plane object: uploads the SVG through the
-  // backend storage API and creates the scene object on the plane grid
-  // (8 per row, wrapping to a new row underneath) in front of the camera.
   const handleSave = useCallback(async () => {
     if (saving) return;
     setSaving(true);
     try {
-      const result = await saveSvgPlane();
-      const col = (result.index % 8) + 1;
-      const row = Math.floor(result.index / 8) + 1;
-      notify(
-        `Drawing saved — SVG plane #${result.index + 1} placed in front of the camera (row ${row}, column ${col}).`,
-        { type: 'success', title: 'SVG saved' }
-      );
+      if (editorTargetPlaneId) {
+        const result = await saveSvgToPlane(editorTargetPlaneId);
+        if (!result) return; // name prompt cancelled
+        notify(`Drawing saved to the plane as “${result.headerText}”.`, {
+          type: 'success',
+          title: 'SVG saved',
+        });
+        closeEditor();
+      } else {
+        const result = await saveSvgPlane();
+        const col = (result.index % 8) + 1;
+        const row = Math.floor(result.index / 8) + 1;
+        notify(
+          `Drawing saved — SVG plane #${result.index + 1} placed in front of the camera (row ${row}, column ${col}).`,
+          { type: 'success', title: 'SVG saved' }
+        );
+      }
     } catch (err) {
       notify(err?.message || 'Failed to save the drawing.', {
         type: 'error',
@@ -182,7 +206,11 @@ const SvgDrawOverlay2D = () => {
     } finally {
       setSaving(false);
     }
-  }, [saving]);
+  }, [saving, editorTargetPlaneId, closeEditor]);
+
+  const handleClose = useCallback(() => {
+    closeEditor();
+  }, [closeEditor]);
 
   // --- pointer handling -----------------------------------------------------
 
@@ -254,6 +282,8 @@ const SvgDrawOverlay2D = () => {
 
   useEffect(() => {
     const onKeyDown = (e) => {
+      const dialog = useDialogStore.getState();
+      if (dialog.promptState || dialog.confirmState) return;
       const mod = e.ctrlKey || e.metaKey;
       if (!mod) return;
       const key = e.key.toLowerCase();
@@ -268,6 +298,20 @@ const SvgDrawOverlay2D = () => {
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [undo, redo]);
+
+  // Full-page editors close on Escape (unless a dialog is in front).
+  useEffect(() => {
+    if (!fullPage) return undefined;
+    const onKeyDown = (e) => {
+      if (e.key !== 'Escape' || e.defaultPrevented) return;
+      const dialog = useDialogStore.getState();
+      if (dialog.promptState || dialog.confirmState) return;
+      e.preventDefault();
+      closeEditor();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [fullPage, closeEditor]);
 
   // --- render helpers ---------------------------------------------------------
 
@@ -289,8 +333,13 @@ const SvgDrawOverlay2D = () => {
     </button>
   );
 
-  return (
-    <div className="svg-draw-overlay">
+  const overlay = (
+    <div
+      className={`svg-draw-overlay${fullPage ? ' svg-draw-overlay--fullpage' : ''}`}
+      role="dialog"
+      aria-modal={fullPage ? 'true' : undefined}
+      aria-label={fullPage ? 'SVG drawing editor' : undefined}
+    >
       <div className="svg-draw-toolbar">
         <div className="svg-draw-tools">{TOOLS.map(renderToolButton)}</div>
         <div className="svg-draw-history">
@@ -329,11 +378,30 @@ const SvgDrawOverlay2D = () => {
             className="svg-draw-tool-btn svg-draw-save"
             onClick={handleSave}
             disabled={saving || (elements.length === 0 && !draft)}
-            title="Save drawing as an SVG plane in the space"
-            aria-label="Save drawing as an SVG plane in the space"
+            title={
+              editorTargetPlaneId
+                ? 'Save drawing onto the plane'
+                : 'Save drawing as an SVG plane in the space'
+            }
+            aria-label={
+              editorTargetPlaneId
+                ? 'Save drawing onto the plane'
+                : 'Save drawing as an SVG plane in the space'
+            }
           >
             {saving ? '…' : '💾'}
           </button>
+          {fullPage && (
+            <button
+              type="button"
+              className="svg-draw-tool-btn svg-draw-close"
+              onClick={handleClose}
+              title="Close editor (Esc)"
+              aria-label="Close editor"
+            >
+              ⨯
+            </button>
+          )}
         </div>
       </div>
 
@@ -388,11 +456,22 @@ const SvgDrawOverlay2D = () => {
         </label>
       </div>
 
-      <div className="svg-draw-canvas-wrap">
+      <div
+        className="svg-draw-canvas-wrap"
+        style={
+          fullPage
+            ? {
+                width: displayWidth,
+                maxWidth: '100%',
+                alignSelf: 'center',
+              }
+            : undefined
+        }
+      >
         <svg
           ref={svgRef}
           className="svg-draw-canvas"
-          width={CANVAS_DISPLAY_WIDTH}
+          width={displayWidth}
           height={displayHeight}
           viewBox={`0 0 ${canvasSize.width} ${canvasSize.height}`}
           style={{ cursor: isTextTool ? 'text' : 'crosshair', touchAction: 'none' }}
@@ -449,6 +528,14 @@ const SvgDrawOverlay2D = () => {
           {svgSyntax}
         </pre>
       </div>
+    </div>
+  );
+
+  if (!fullPage) return overlay;
+
+  return (
+    <div className="svg-draw-backdrop">
+      {overlay}
     </div>
   );
 };

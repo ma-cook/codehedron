@@ -25,6 +25,9 @@ import {
   useIndicatorsStore,
   useUIOverlayStore,
 } from '../stores';
+import useSvgDrawStore from '../stores/svgDrawStore';
+import { confirmDialog } from '../stores/dialogStore';
+import useSvgTexture from '../hooks/useSvgTexture';
 import { shallow } from 'zustand/shallow';
 
 const EMPTY_CONNECTIONS = [];
@@ -157,6 +160,9 @@ const Plane = ({
       faceText: plane?.faceText || objectData?.faceText || '',
       faceTextStyle: plane?.faceTextStyle || objectData?.faceTextStyle || { fontSize: 0.5, color: 'black', underline: false },
       imageUrl: objectData?.imageUrl || null,
+      svgUrl: objectData?.svgUrl || null,
+      svgCanvasSize: objectData?.svgCanvasSize || null,
+      svgDrawData: objectData?.svgDrawData || null,
       webcamActive: plane?.webcamActive ?? objectData?.webcamActive ?? false,
       webcamInitialized: plane?.webcamInitialized || false,
       screenShareActive: plane?.screenShareActive || false,
@@ -191,6 +197,9 @@ const Plane = ({
     faceText,
     faceTextStyle,
     imageUrl,
+    svgUrl,
+    svgCanvasSize,
+    svgDrawData,
     webcamActive,
     webcamInitialized,
     screenShareActive,
@@ -210,6 +219,15 @@ const Plane = ({
     indicatorSelected,
     viewerCount,
   } = planeData;
+
+  const openEditorForPlane = useSvgDrawStore((state) => state.openEditorForPlane);
+  const {
+    texture: svgTexture,
+    isAnimating: isSvgAnimating,
+    beginAnimation: playSvgAnimation,
+    stopAnimation: stopSvgAnimation,
+  } = useSvgTexture(svgUrl, svgCanvasSize);
+  const hasSvg = Boolean(svgUrl);
 
   const groupRef = useRef();
   const meshRef = useRef();
@@ -293,8 +311,11 @@ const Plane = ({
     return () => {
       isMountedRef.current = false;
     };
-  }, []); // Effect to load existing image texture
+  }, []);   // Effect to load existing image texture
   useEffect(() => {
+    // An attached SVG takes over the plane surface; don't rebuild the legacy
+    // image texture (the SVG cleanup effect below disposes it).
+    if (svgUrl) return;
     if (imageUrl && !plane?.imageTexture) {
       const img = new Image();
       img.crossOrigin = 'anonymous'; // Enable CORS
@@ -342,7 +363,18 @@ const Plane = ({
 
       img.src = imageUrl;
     }
-  }, [id, imageUrl, plane?.imageTexture, setPlaneImageTexture]);
+  }, [id, imageUrl, svgUrl, plane?.imageTexture, setPlaneImageTexture]);
+  // An attached SVG takes over the plane surface — release the legacy image
+  // texture so it cannot be picked up by meshMaterial.
+  useEffect(() => {
+    if (!svgUrl || !plane?.imageTexture) return;
+    try {
+      plane.imageTexture.dispose();
+    } catch (error) {
+      console.warn('[Plane] Failed to dispose replaced image texture:', error);
+    }
+    setPlaneImageTexture(id, null);
+  }, [svgUrl, plane?.imageTexture, id, setPlaneImageTexture]);
   useEffect(() => {
     // Handle webcam initialization from store state.
     // IMPORTANT: Only sync webcamActive into the planeStore when it is the LOCAL user's
@@ -462,6 +494,12 @@ const Plane = ({
       faceText: plane?.faceText || objectData?.faceText || '',
       faceTextStyle: plane?.faceTextStyle || objectData?.faceTextStyle || {},
       imageUrl: plane?.imageUrl || objectData?.imageUrl || '',
+      // SVG attachment fields (preserved through debounced saves so an
+      // unrelated header/color update cannot drop the drawing).
+      svgUrl: objectData?.svgUrl || null,
+      svgCanvasSize: objectData?.svgCanvasSize || null,
+      svgDrawData: objectData?.svgDrawData || null,
+      svgElementCount: objectData?.svgElementCount || 0,
       // STREAMING FIELDS (webcamActive, screenShareActive, broadcasting, broadcastId,
       // broadcasterId, broadcastType, screenSharing) are intentionally excluded here.
       // They are managed exclusively by:
@@ -1238,6 +1276,42 @@ const Plane = ({
     }
   }, [isPinned, id, setPinnedWebcamPlaneId, clearPinnedWebcam]);
 
+  const handleDrawToggle = useCallback(async () => {
+    const drawing = svgDrawData;
+    if (drawing && Array.isArray(drawing.elements) && drawing.elements.length) {
+      openEditorForPlane(id, {
+        elements: drawing.elements,
+        canvasSize: drawing.canvasSize || svgCanvasSize,
+      });
+      return;
+    }
+    if (svgUrl) {
+      const confirmed = await confirmDialog({
+        title: 'Replace drawing',
+        message:
+          'This plane has an SVG without editable drawing data (for example one created by AI). Starting the editor will replace it when you save.',
+        confirmLabel: 'Start drawing',
+        tone: 'danger',
+      });
+      if (!confirmed) return;
+    }
+    openEditorForPlane(id);
+  }, [
+    id,
+    svgDrawData,
+    svgUrl,
+    svgCanvasSize,
+    openEditorForPlane,
+  ]);
+
+  const handleAnimateToggle = useCallback(() => {
+    if (isSvgAnimating) {
+      stopSvgAnimation();
+    } else {
+      playSvgAnimation();
+    }
+  }, [isSvgAnimating, playSvgAnimation, stopSvgAnimation]);
+
   const handleImageUpload = useCallback(
     async (file) => {
       if (!user?.uid || !currentSpaceId) {
@@ -1292,13 +1366,37 @@ const Plane = ({
 
               meshRef.current.material = material;
               setPlaneImageTexture(id, texture);
+              updatePlane(id, { imageUrl, color: null });
 
               // Update the object in the database with the image URL
               onUpdate?.(id, {
                 type: 'plane',
                 imageUrl: imageUrl,
                 color: null, // Clear color when image is applied
+                // Uploading an image replaces any SVG attached to the plane.
+                svgUrl: null,
+                svgCanvasSize: null,
+                svgDrawData: null,
+                svgElementCount: 0,
               });
+
+              // Keep the local object data in sync so the debounced settings
+              // save cannot re-write the previous SVG fields.
+              useObjectsStore.getState().setObjects((objects) =>
+                objects.map((obj) =>
+                  obj.id === id
+                    ? {
+                        ...obj,
+                        imageUrl,
+                        color: null,
+                        svgUrl: null,
+                        svgCanvasSize: null,
+                        svgDrawData: null,
+                        svgElementCount: 0,
+                      }
+                    : obj
+                )
+              );
 
               console.log('Texture applied to plane successfully');
             }
@@ -1331,6 +1429,7 @@ const Plane = ({
       id,
       setPlaneImageTexture,
       setPlaneIsUploadingImage,
+      updatePlane,
     ]
   );
   const handleBroadcastStarted = useCallback(
@@ -1393,6 +1492,22 @@ const Plane = ({
 
   const indicatorPosition = useMemo(() => [0, -size - 1, 0], [size]);
   const meshMaterial = useMemo(() => {
+    // An attached SVG drawing takes precedence over uploaded images.
+    if (svgTexture) {
+      return (
+        <meshBasicMaterial
+          map={svgTexture}
+          transparent
+          opacity={1}
+          side={THREE.DoubleSide}
+          needsUpdate={true}
+          depthTest={true}
+          depthWrite={true}
+          renderOrder={-2}
+          toneMapped={false}
+        />
+      );
+    }
     // If we have an image texture, use it
     if (plane?.imageTexture) {
       return (
@@ -1423,7 +1538,7 @@ const Plane = ({
         renderOrder={-2}
       />
     );
-  }, [color, plane?.imageTexture]);
+  }, [color, plane?.imageTexture, svgTexture]);
 
   const lineMaterialProps = useMemo(
     () => ({
@@ -1656,6 +1771,11 @@ const Plane = ({
             onWebcamToggle={handleWebcamToggle}
             onScreenShareToggle={handleScreenShareToggle}
             onImageUpload={handleImageUpload}
+            onDrawToggle={handleDrawToggle}
+            onAnimateToggle={handleAnimateToggle}
+            hasSvg={hasSvg}
+            isAnimating={isSvgAnimating}
+            svgUrl={svgUrl}
             webcamActive={webcamActive}
             screenShareActive={screenShareActive}
             isBroadcasting={isBroadcasting}

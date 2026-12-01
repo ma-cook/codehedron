@@ -1,7 +1,7 @@
 .app-dialog-overlay {
   position: fixed;
   inset: 0;
-  z-index: 6000;
+  z-index: 16777280;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -48,6 +48,43 @@
   color: #a8a8b0;
 }
 
+.app-dialog-field {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 0 0 20px;
+}
+
+.app-dialog-label {
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: #a8a8b0;
+}
+
+.app-dialog-input {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 10px 12px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  border-radius: 8px;
+  background: rgba(0, 0, 0, 0.35);
+  color: #f2f2f4;
+  font-family: inherit;
+  font-size: 14px;
+}
+
+.app-dialog-input:focus {
+  outline: 2px solid #ffb733;
+  outline-offset: 1px;
+  border-color: #b37400;
+}
+
+.app-dialog-input::placeholder {
+  color: #6f6f7a;
+}
+
 .app-dialog-actions {
   display: flex;
   justify-content: flex-end;
@@ -74,6 +111,12 @@
 
 .app-dialog-btn:active {
   transform: translateY(1px);
+}
+
+.app-dialog-btn:disabled {
+  opacity: 0.45;
+  cursor: default;
+  transform: none;
 }
 
 .app-dialog-btn--ghost {
@@ -113,7 +156,7 @@
   position: fixed;
   top: 72px;
   left: 50%;
-  z-index: 5000;
+  z-index: 16777290;
   display: flex;
   flex-direction: column;
   gap: 10px;

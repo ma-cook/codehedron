@@ -178,10 +178,12 @@ export const handleObjectUpdate = ({
   delete cleanedUpdates._isDragging;
   delete cleanedUpdates._moveTimestamp;
   let currentObjectData = lastUpdateRef?.current?.[id];
+  const storeObject = useObjectsStore
+    .getState()
+    .objects.find((obj) => obj.id === id);
 
   if (!currentObjectData) {
-    const objectsStore = useObjectsStore.getState();
-    currentObjectData = objectsStore.objects.find((obj) => obj.id === id) || {};
+    currentObjectData = storeObject || {};
   }
 
   const hasPosition =
@@ -198,6 +200,16 @@ export const handleObjectUpdate = ({
   const completeObjectData = {
     id,
     ...currentObjectData,
+    // SVG attachment fields are updated directly on the store object (save /
+    // image-upload flows) and can be newer than the last remote update.
+    ...(storeObject
+      ? {
+          svgUrl: storeObject.svgUrl,
+          svgCanvasSize: storeObject.svgCanvasSize,
+          svgDrawData: storeObject.svgDrawData,
+          svgElementCount: storeObject.svgElementCount,
+        }
+      : {}),
     ...cleanedUpdates,
   };
 
