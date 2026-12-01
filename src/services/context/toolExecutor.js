@@ -16,7 +16,7 @@ import useCodeStore from '../../stores/codeStore';
 import usePlanStore from '../../stores/planStore';
 import usePlanRunStore from '../../stores/planRunStore';
 import useAuthStore from '../../stores/authStore';
-import { createPlanApi, addTaskApi, completeTaskApi } from '../planApiService';
+import { completeTaskApi } from '../planApiService';
 import { getNodeInfo, getDependencies, findPath, searchNodes, getCommunityInfo, getCommunityNodes, searchCommunities, getLspDefinition, getLspReferences, getLspTypeInfo, getLspCallGraph, getLspOverview } from './graphQuery';
 import { computeSubAgentTools } from './toolProvider';
 import { SKILL_MANAGEMENT_TOOL_DEFS } from './skillManager';
@@ -1226,7 +1226,16 @@ export async function refreshRepoWorkingCopies({ githubContext } = {}) {
   return originals;
 }
 
-export async function executeTool(name, args, githubContext, fileTree = [], { runSubAgent, depth = 0 } = {}) {
+// Plan tools resolve their target plan from the chat window's binding
+// (planContext.planId — set when the window pressed + or created its plan),
+// falling back to the primary plan for unbound callers.
+function resolvePlanStateForTool(planContext) {
+  const store = usePlanStore.getState();
+  const planId = planContext?.planId || store.getPrimaryPlanId();
+  return { store, planId, ...store.getPlanState(planId) };
+}
+
+export async function executeTool(name, args, githubContext, fileTree = [], { runSubAgent, depth = 0, planContext } = {}) {
   await Promise.race([
     Promise.all([waitForContentStoreHydration(), waitForBase64StoreHydration()]),
     new Promise(r => setTimeout(r, 5000)),
@@ -2152,20 +2161,32 @@ export async function executeTool(name, args, githubContext, fileTree = [], { ru
       const title = args.title;
       if (!title) return { success: false, content: 'create_plan requires a "title" parameter' };
       try {
-        const planState = usePlanStore.getState();
-        const hasActiveTask = (planState.tasks || []).some(
+        const store = usePlanStore.getState();
+        const boundPlanId = planContext?.planId || null;
+        if (boundPlanId && store.plans[boundPlanId]) {
+          // This chat window already owns a plan window — reuse it and just
+          // retitle, so its task list and run history stay intact.
+          await store.renamePlan(boundPlanId, title);
+          const { tasks } = store.getPlanState(boundPlanId);
+          return { success: true, content: `Using this window's plan "${title}" (id: ${boundPlanId}, ${tasks.length} existing tasks). Add tasks with add_task.` };
+        }
+        const { plan, tasks } = store.getPlanState(boundPlanId);
+        const hasActiveTask = (tasks || []).some(
           (task) => task.status === 'working_on' || task.status === 'to_review'
         );
-        if (planState.plan && hasActiveTask) {
+        if (plan && hasActiveTask) {
           return {
             success: false,
             content: 'This plan has a task in progress or awaiting review. Finish or reject it before creating a new plan.',
           };
         }
-        const planData = await createPlanApi(planState.spaceId, title);
-        const plan = { id: planData.id, spaceId: planData.space_id, title: planData.title, createdAt: planData.created_at };
-        usePlanStore.getState()._setPlan(plan);
-        return { success: true, content: `Created plan "${plan.title}" (id: ${plan.id}). Add tasks with add_task.` };
+        const newPlan = await store.createPlan(title);
+        if (!newPlan) return { success: false, content: 'Failed to create plan.' };
+        if (planContext?.windowId != null) {
+          // Auto-bind: the window whose LLM created the plan now works it.
+          store.bindPlanToWindow(planContext.windowId, newPlan.id);
+        }
+        return { success: true, content: `Created plan "${newPlan.title}" (id: ${newPlan.id}). Add tasks with add_task.` };
       } catch (err) {
         return { success: false, content: `Failed to create plan: ${err.message}` };
       }
@@ -2175,17 +2196,18 @@ export async function executeTool(name, args, githubContext, fileTree = [], { ru
       const text = args.text;
       if (!text) return { success: false, content: 'add_task requires a "text" parameter' };
       try {
-        const planState = usePlanStore.getState();
-        if (!planState.plan) return { success: false, content: 'No active plan. Call create_plan first.' };
+        const { plan } = resolvePlanStateForTool(planContext);
+        if (!plan) return { success: false, content: 'No active plan. Call create_plan first.' };
         const user = useAuthStore.getState().getUser();
-        const taskData = await addTaskApi(planState.plan.id, {
+        const task = await usePlanStore.getState().addTask(
+          plan.id,
           text,
-          userId: user?.uid || user?.sub || 'anonymous',
-          userName: user?.name || 'Anonymous',
-          userPicture: user?.picture || null,
-        });
-        usePlanStore.getState()._addTaskLocal(taskData);
-        return { success: true, content: `Added task: "${taskData.text}" (id: ${taskData.id})` };
+          user?.uid || user?.sub || 'anonymous',
+          user?.name || 'Anonymous',
+          user?.picture || null,
+        );
+        if (!task) return { success: false, content: 'Failed to add task.' };
+        return { success: true, content: `Added task: "${task.text}" (id: ${task.id})` };
       } catch (err) {
         return { success: false, content: `Failed to add task: ${err.message}` };
       }
@@ -2195,20 +2217,20 @@ export async function executeTool(name, args, githubContext, fileTree = [], { ru
       const taskRef = args.task;
       if (!taskRef) return { success: false, content: 'complete_task requires a "task" parameter (text or id)' };
       try {
-        const planState = usePlanStore.getState();
-        if (!planState.plan) return { success: false, content: 'No active plan.' };
-        const run = usePlanRunStore.getState();
+        const { planId, plan, tasks } = resolvePlanStateForTool(planContext);
+        if (!plan) return { success: false, content: 'No active plan.' };
+        const run = usePlanRunStore.getState().getRun(planId);
         const runActive = ['running', 'waiting_for_review', 'waiting_for_push', 'stopping']
           .includes(run.status);
-        if (runActive && run.spaceId === planState.plan.spaceId) {
+        if (runActive && run.spaceId === plan.spaceId) {
           return {
             success: false,
             content: 'Plan runs manage task completion automatically after ticket acceptance and PR merge.',
           };
         }
-        const task = planState.tasks.find((t) => t.id === taskRef || t.text.includes(taskRef));
+        const task = tasks.find((t) => t.id === taskRef || t.text.includes(taskRef));
         if (!task) return { success: false, content: `No matching task found for "${taskRef}". Use get_plan to see available tasks.` };
-        await completeTaskApi(planState.plan.id, task.id);
+        await completeTaskApi(plan.id, task.id);
         usePlanStore.getState().completeTask(task.id);
         return { success: true, content: `Completed task: "${task.text}"` };
       } catch (err) {
@@ -2217,10 +2239,8 @@ export async function executeTool(name, args, githubContext, fileTree = [], { ru
     }
 
     case 'get_plan': {
-      const planState = usePlanStore.getState();
-      const plan = planState.plan;
+      const { plan, tasks } = resolvePlanStateForTool(planContext);
       if (!plan) return { success: true, content: 'No active plan. Call create_plan to start one.' };
-      const tasks = planState.tasks;
       const todoTasks = tasks.filter((t) => t.status === 'todo');
       const completedTasks = tasks.filter((t) => t.status === 'completed');
       let output = `Plan: "${plan.title}" (${tasks.length} tasks)\n`;

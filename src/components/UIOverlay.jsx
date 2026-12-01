@@ -853,6 +853,13 @@ const UIOverlay = ({
     setChatWindows((prev) => [...prev, id]);
   }, [currentSpaceId, chatWindows, cascadeWindowLayout]);
 
+  // The + button in a chat window's plan mode: mint a fresh plan + plan window
+  // and bind that window's LLM to it.
+  const handleCreatePlanWindow = useCallback((windowId) => {
+    if (!currentSpaceId) return;
+    usePlanStore.getState().createPlanForWindow(windowId);
+  }, [currentSpaceId]);
+
   // Cascade code-viewer popups into the same chain as chat windows: each new
   // code window docks next to the most recently opened one (or the last chat
   // window when no code window has a layout yet) using identical wrap math.
@@ -2468,8 +2475,8 @@ const UIOverlay = ({
               </button>
               <button
                 className="top-bar-btn plan-btn"
-                onClick={() => usePlanStore.getState().togglePanel()}
-                title="Plan — View LLM task plan"
+                onClick={() => usePlanStore.getState().togglePrimaryPlanWindow()}
+                title="Plan - View LLM task plan"
                 aria-label="Open plan"
               >
                 ☑
@@ -3066,7 +3073,7 @@ const UIOverlay = ({
           per-space localStorage on mount only, so switching spaces must
           remount the chat or the previous space's history persists and the
           debounced persist effects write it into the new space's keys. */}
-      {!trialMode && <ChatWindowInstance key={currentSpaceId ? `primary-${currentSpaceId}` : 'primary-no-space'} windowId={0} spaceId={currentSpaceId} user={user} isOpen={chatOpen} onClose={handleClosePrimaryChat} onCreateObject={onCreateObject} onDiagramGenerated={handleChatDiagramGenerated} onAddChat={() => handleAddChat(0)} launchRequest={chatLaunchRequest} />}
+      {!trialMode && <ChatWindowInstance key={currentSpaceId ? `primary-${currentSpaceId}` : 'primary-no-space'} windowId={0} spaceId={currentSpaceId} user={user} isOpen={chatOpen} onClose={handleClosePrimaryChat} onCreateObject={onCreateObject} onDiagramGenerated={handleChatDiagramGenerated} onAddChat={() => handleAddChat(0)} onCreatePlan={() => handleCreatePlanWindow(0)} launchRequest={chatLaunchRequest} />}
 
       {/* Extra chat windows - each is an independent LLM chat */}
       {!trialMode && chatWindows.map((id) => (
@@ -3080,6 +3087,7 @@ const UIOverlay = ({
           onCreateObject={onCreateObject}
           onDiagramGenerated={handleChatDiagramGenerated}
           onAddChat={() => handleAddChat(id)}
+          onCreatePlan={() => handleCreatePlanWindow(id)}
         />
       ))}
 

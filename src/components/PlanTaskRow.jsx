@@ -15,12 +15,11 @@ export default function PlanTaskRow({ task }) {
   const [removing, setRemoving] = useState(false);
   const completeTask = usePlanStore((s) => s.completeTask);
   const uncompleteTask = usePlanStore((s) => s.uncompleteTask);
-  const runStatus = usePlanRunStore((s) => s.status);
-  const runSpaceId = usePlanRunStore((s) => s.spaceId);
+  const run = usePlanRunStore((s) => s.runs[task.planId]);
 
   const isCompleted = task.status === 'completed';
   const isBusy = task.status === 'working_on' || task.status === 'to_review';
-  const runActive = ACTIVE_RUN_STATUSES.has(runStatus) && runSpaceId === task.spaceId;
+  const runActive = !!run && ACTIVE_RUN_STATUSES.has(run.status) && run.spaceId === task.spaceId;
 
   const handleToggle = useCallback(() => {
     if (isBusy || runActive) return;

@@ -22,21 +22,36 @@ export function registerPlanHandlers(io, socket) {
     if (!spaceId) return;
     try {
       const planResult = await pool.query(
-        `SELECT * FROM plans WHERE space_id = $1 ORDER BY created_at DESC LIMIT 1`,
+        `SELECT * FROM plans WHERE space_id = $1 ORDER BY created_at ASC`,
         [spaceId]
       );
       if (planResult.rows.length === 0) {
-        socket.emit('plan:sync', { plan: null, tasks: [] });
+        socket.emit('plan:sync', { plans: [] });
         return;
       }
-      const plan = planResult.rows[0];
       const tasksResult = await pool.query(
-        `SELECT * FROM plan_tasks WHERE plan_id = $1 ORDER BY sort_order ASC, created_at ASC`,
-        [plan.id]
+        `SELECT * FROM plan_tasks WHERE space_id = $1
+         ORDER BY sort_order ASC, created_at ASC`,
+        [spaceId]
       );
-      socket.emit('plan:sync', { plan, tasks: tasksResult.rows });
+      const tasksByPlan = new Map();
+      for (const task of tasksResult.rows) {
+        if (!tasksByPlan.has(task.plan_id)) tasksByPlan.set(task.plan_id, []);
+        tasksByPlan.get(task.plan_id).push(task);
+      }
+      const plans = planResult.rows.map((plan) => ({
+        ...plan,
+        tasks: tasksByPlan.get(plan.id) || [],
+      }));
+      socket.emit('plan:sync', { plans });
     } catch (err) {
       console.error('Plan sync error:', err);
     }
+  });
+
+  // Plan metadata (e.g. renamed title) broadcast to the rest of the space
+  socket.on('plan:updated', ({ plan, spaceId }) => {
+    if (!spaceId || !plan) return;
+    socket.to(`space:${spaceId}`).emit('plan:updated', { plan, spaceId });
   });
 }

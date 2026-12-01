@@ -1776,6 +1776,27 @@ body {
   color: #fff;
 }
 
+/* + button between Plan and Code: creates a new plan window bound to this
+   chat window's LLM. Only rendered while plan mode is active. */
+.space-chat-mode-add {
+  background: transparent;
+  border: 1px solid rgba(255,255,255,0.15);
+  color: rgba(255,255,255,0.5);
+  font-size: 11px;
+  padding: 2px 7px;
+  border-radius: 10px;
+  cursor: pointer;
+  transition: all 0.15s;
+  line-height: 1.4;
+  font-weight: 600;
+}
+
+.space-chat-mode-add:hover {
+  color: #fff;
+  border-color: #cc8500;
+  background: rgba(204,133,0,0.22);
+}
+
 .space-chat-model-bar {
   position: relative;
   display: flex;

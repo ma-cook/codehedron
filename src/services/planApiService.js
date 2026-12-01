@@ -4,24 +4,44 @@ import { api, onSocket, emitSocket } from '../api-client';
  * Plan API service — CRUD for collaborative task plans + socket.io real-time sync.
  *
  * Backend contract (SQL):
- *   GET    /api/plans?spaceId=X         — get active plan + tasks
- *   POST   /api/plans                   — create plan (replaces existing for space)
- *   PATCH  /api/plans/:planId           — update plan title
- *   POST   /api/plans/:planId/tasks     — add task
- *   PATCH  /api/plans/:planId/tasks/:id — complete/uncomplete task
- *   DELETE /api/plans/:planId/tasks/:id — remove task
+ *   GET    /api/plans?spaceId=X         - get active plan + tasks
+ *   GET    /api/plans?spaceId=X&all=1   - get all plans + their tasks
+ *   GET    /api/plans/:planId           - get one plan + its tasks
+ *   POST   /api/plans                   - create plan (spaces may hold many)
+ *   PATCH  /api/plans/:planId           - update plan title
+ *   POST   /api/plans/:planId/tasks     - add task
+ *   PATCH  /api/plans/:planId/tasks/:id - complete/uncomplete task
+ *   DELETE /api/plans/:planId/tasks/:id - remove task
  *
  * Socket events (server → client):
- *   plan:task:created  — new task added
- *   plan:task:updated  — task status changed
- *   plan:task:deleted  — task removed
- *   plan:sync          — full plan state on connect
+ *   plan:task:created  - new task added
+ *   plan:task:updated  - task status changed
+ *   plan:task:deleted  - task removed
+ *   plan:updated       - plan metadata changed (e.g. renamed title)
+ *   plan:sync          - full multi-plan state on connect
  */
 
 // ── API calls ────────────────────────────────────────────────────────
 
 export async function getPlan(spaceId) {
   const plan = await api.get('/api/plans', { params: { spaceId } });
+  return plan;
+}
+
+// All plans for a space (each chat window's + button can mint one), each with
+// its own task list, ordered by creation so plan windows can be numbered.
+export async function getAllPlans(spaceId) {
+  const data = await api.get('/api/plans', { params: { spaceId, all: 1 } });
+  return data?.plans || [];
+}
+
+export async function renamePlanApi(planId, title) {
+  const plan = await api.patch(`/api/plans/${planId}`, { title });
+  return plan;
+}
+
+export async function getPlanById(planId) {
+  const plan = await api.get(`/api/plans/${planId}`);
   return plan;
 }
 
@@ -78,7 +98,7 @@ export async function setTaskErrorApi(planId, taskId, lastError) {
 // ── Socket subscription ───────────────────────────────────────────────
 
 export function subscribeToPlan(spaceId, callbacks) {
-  const { onTaskCreated, onTaskUpdated, onTaskDeleted, onSync } = callbacks;
+  const { onTaskCreated, onTaskUpdated, onTaskDeleted, onPlanUpdated, onSync } = callbacks;
 
   const unsubs = [
     onSocket('plan:task:created', (data) => {
@@ -89,6 +109,9 @@ export function subscribeToPlan(spaceId, callbacks) {
     }),
     onSocket('plan:task:deleted', (data) => {
       if (data?.spaceId === spaceId) onTaskDeleted?.(data.taskId);
+    }),
+    onSocket('plan:updated', (data) => {
+      if (data?.spaceId === spaceId) onPlanUpdated?.(data.plan);
     }),
     onSocket('plan:sync', (data) => {
       onSync?.(data);
@@ -110,6 +133,10 @@ export function emitPlanTaskUpdated(task, planId, spaceId) {
 
 export function emitPlanTaskDeleted(taskId, planId, spaceId) {
   emitSocket('plan:task:deleted', { taskId, planId, spaceId });
+}
+
+export function emitPlanUpdated(plan, spaceId) {
+  emitSocket('plan:updated', { plan, spaceId });
 }
 
 export function emitPlanSync(spaceId) {

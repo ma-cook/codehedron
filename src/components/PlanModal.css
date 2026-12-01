@@ -1,11 +1,10 @@
-/* ── Plan Panel (left side) ─────────────────────────────────────── */
+/* ── Plan Window ──────────────────────────────────────────────────
+   Floating per-plan window. Position/size are driven by inline styles
+   from the plan store (drag the header, resize via the expand button
+   or the edge/corner handles); .expanded fills the viewport. */
 
 .plan-panel {
   position: fixed;
-  top: 64px;
-  left: 8px;
-  width: 380px;
-  max-height: calc(100vh - 80px);
   background: linear-gradient(180deg, rgba(26, 26, 30, 0.97), rgba(18, 18, 22, 0.97));
   border: 1px solid rgba(255, 255, 255, 0.1);
   border-radius: 12px;
@@ -19,13 +18,31 @@
   overflow: hidden;
 }
 
-/* Header */
+.plan-panel.expanded {
+  left: 8px;
+  top: 64px;
+  width: calc(100vw - 16px);
+  height: calc(100vh - 80px);
+  z-index: 1900;
+}
+
+/* Header — the drag handle for the whole window */
 .plan-panel-header {
   display: flex;
   align-items: center;
   padding: 14px 16px 10px;
   border-bottom: 1px solid rgba(255, 255, 255, 0.08);
   flex-shrink: 0;
+  cursor: grab;
+  user-select: none;
+  -webkit-user-select: none;
+}
+.plan-panel-header:active {
+  cursor: grabbing;
+}
+.plan-panel-header button,
+.plan-panel-header input {
+  cursor: pointer;
 }
 
 .plan-panel-title {
@@ -33,12 +50,60 @@
   font-size: 15px;
   font-weight: 600;
   color: #f3f3f3;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 140px;
+}
+
+.plan-panel-title-editable {
+  cursor: text;
+  border-radius: 4px;
+  padding: 1px 4px;
+  margin-left: -4px;
+  transition: background 120ms;
+}
+.plan-panel-title-editable:hover {
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.plan-panel-title-input {
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(120, 160, 255, 0.5);
+  border-radius: 4px;
+  color: #f3f3f3;
+  font-size: 14px;
+  font-weight: 600;
+  font-family: inherit;
+  padding: 2px 6px;
+  width: 150px;
+  min-width: 0;
+  flex-shrink: 1;
+  outline: none;
+  cursor: text !important;
 }
 
 .plan-panel-count {
   margin-left: 8px;
   font-size: 11px;
   color: rgba(255, 255, 255, 0.4);
+}
+
+.plan-panel-resize {
+  margin-left: 6px;
+  background: none;
+  border: none;
+  color: rgba(255, 255, 255, 0.5);
+  font-size: 13px;
+  line-height: 1;
+  cursor: pointer;
+  padding: 4px 6px;
+  border-radius: 4px;
+  transition: background 120ms, color 120ms;
+}
+.plan-panel-resize:hover {
+  background: rgba(255, 255, 255, 0.1);
+  color: #fff;
 }
 
 .plan-panel-close {
@@ -55,6 +120,44 @@
 .plan-panel-close:hover {
   background: rgba(255, 255, 255, 0.1);
   color: #fff;
+}
+
+/* Edge/corner resize handles (same pattern as the chat windows) */
+.plan-panel-resize-handle {
+  position: absolute;
+  z-index: 10;
+}
+.plan-panel-resize-right {
+  top: 0;
+  right: 0;
+  width: 8px;
+  height: 100%;
+  cursor: ew-resize;
+}
+.plan-panel-resize-left {
+  top: 0;
+  left: 0;
+  width: 8px;
+  height: 100%;
+  cursor: ew-resize;
+}
+.plan-panel-resize-bottom {
+  bottom: 0;
+  left: 0;
+  width: 100%;
+  height: 6px;
+  cursor: ns-resize;
+}
+.plan-panel-resize-corner {
+  bottom: 0;
+  right: 0;
+  width: 16px;
+  height: 16px;
+  cursor: nwse-resize;
+}
+.plan-panel-resize-handle:hover,
+.plan-panel-resize-handle:active {
+  background: rgba(255, 255, 255, 0.08);
 }
 
 .plan-panel-run-actions {
@@ -115,15 +218,6 @@
   font-size: 10px;
   color: #f49b8d;
   word-break: break-word;
-}
-
-/* Plan title */
-.plan-panel-plan-title {
-  padding: 6px 16px;
-  font-size: 12px;
-  color: rgba(255, 255, 255, 0.5);
-  border-bottom: 1px solid rgba(255, 255, 255, 0.04);
-  flex-shrink: 0;
 }
 
 /* Tabs */
@@ -349,14 +443,4 @@
 }
 .plan-panel-body::-webkit-scrollbar-thumb:hover {
   background: rgba(255, 255, 255, 0.2);
-}
-
-/* ── Responsive ─────────────────────────────────────────────────── */
-
-@media (max-width: 768px) {
-  .plan-panel {
-    width: calc(100vw - 16px);
-    left: 8px;
-    right: 8px;
-  }
 }

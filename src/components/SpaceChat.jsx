@@ -209,7 +209,7 @@ function persistWindowLlm(windowId, key, value) {
   } catch { /* ignore */ }
 }
 
-const SpaceChat = ({ spaceId, user, isOpen, onClose, onCreateObject, onDiagramGenerated, onAddChat, windowId = 0, layout, onLayoutChange, launchRequest, variant = 'ai' }) => {
+const SpaceChat = ({ spaceId, user, isOpen, onClose, onCreateObject, onDiagramGenerated, onAddChat, onCreatePlan, windowId = 0, layout, onLayoutChange, launchRequest, variant = 'ai' }) => {
   const isPrimary = windowId === 0;
   // Group-variant windows host only the real-time group chat; AI windows host
   // the Plan/Code LLM modes. The dedicated group window is opened from its own
@@ -714,12 +714,22 @@ const SpaceChat = ({ spaceId, user, isOpen, onClose, onCreateObject, onDiagramGe
         commitSha: getSpaceCommitSha(spaceId),
       } : null;
 
+      // Plan tools target the plan bound to this chat window (its + button),
+      // falling back to the primary plan when the window has no binding.
+      const planStoreState = usePlanStore.getState();
+      const planContext = {
+        spaceId,
+        windowId,
+        planId: planStoreState.getBoundPlanId(windowId),
+      };
+
       const planResponse = await sendWithRetrieval({
         messages: zenMessages,
         onClarify: handleClarify,
         signal: abortController.signal,
         llmConfig: { providerId: windowLlm.providerId, apiKey: windowLlm.apiKey, selectedModel: windowLlm.selectedModel, reasoningEffort: windowLlm.reasoningEffort },
         githubContext,
+        planContext,
         fileTree: useCodeStore.getState().repoFileTree || [],
         fileSizes: useCodeStore.getState().fileSizes,
         sceneObjects,
@@ -889,7 +899,7 @@ const SpaceChat = ({ spaceId, user, isOpen, onClose, onCreateObject, onDiagramGe
       streamingRef.current = '';
       abortControllerRef.current = null;
     }
-  }, [input, streaming, planMessages, spaceId, user, windowLlm, selectedRepo, selectedBranch, onDiagramGenerated, markSignificant, handleClarify]);
+  }, [input, streaming, planMessages, spaceId, user, windowId, windowLlm, selectedRepo, selectedBranch, onDiagramGenerated, markSignificant, handleClarify]);
 
   const sendCodeText = useCallback(async (rawText, options = {}) => {
     const text = String(rawText || '').trim();
@@ -905,9 +915,11 @@ const SpaceChat = ({ spaceId, user, isOpen, onClose, onCreateObject, onDiagramGe
       persistMode(spaceId, 'code', windowId);
     }
 
+    // "Work through the plan" commands target the plan bound to this window.
+    const planStoreState = usePlanStore.getState();
     const planRun = options.planTask
       ? { task: options.planTask, prompt: options.prompt || text }
-      : resolvePlanRunRequest(text, usePlanStore.getState());
+      : resolvePlanRunRequest(text, planStoreState.getPlanState(planStoreState.getBoundPlanId(windowId)));
     if (planRun?.error) {
       setLlmError(planRun.error);
       return { ok: false, error: planRun.error };
@@ -1087,6 +1099,13 @@ const SpaceChat = ({ spaceId, user, isOpen, onClose, onCreateObject, onDiagramGe
         commitSha: getSpaceCommitSha(spaceId),
       } : null;
 
+      // Plan tools target the plan bound to this chat window (its + button).
+      const planContext = {
+        spaceId,
+        windowId,
+        planId: usePlanStore.getState().getBoundPlanId(windowId),
+      };
+
       console.log('[CodeSend] Sending to LLM...');
       const codeResponse = await sendWithRetrieval({
         messages: codeGenMessages,
@@ -1094,6 +1113,7 @@ const SpaceChat = ({ spaceId, user, isOpen, onClose, onCreateObject, onDiagramGe
         signal: abortController.signal,
         llmConfig: { providerId: windowLlm.providerId, apiKey: windowLlm.apiKey, selectedModel: windowLlm.selectedModel, reasoningEffort: windowLlm.reasoningEffort },
         githubContext,
+        planContext,
         fileTree: repoContext?.fileTree || [],
         fileSizes: useCodeStore.getState().fileSizes,
         sceneObjects,
@@ -1483,6 +1503,9 @@ const SpaceChat = ({ spaceId, user, isOpen, onClose, onCreateObject, onDiagramGe
       get configured() {
         const llm = workerLlmRef.current;
         return !!(workerOpenRef.current && llm?.providerId && llm?.apiKey && llm?.selectedModel);
+      },
+      get providerId() {
+        return workerLlmRef.current?.providerId || null;
       },
       get busy() {
         return workerStreamingRef.current;
@@ -1999,6 +2022,15 @@ const SpaceChat = ({ spaceId, user, isOpen, onClose, onCreateObject, onDiagramGe
             >
               Plan
             </button>
+            {chatMode === 'plan' && onCreatePlan && (
+              <button
+                className="space-chat-mode-add"
+                onClick={onCreatePlan}
+                title="New plan window"
+              >
+                +
+              </button>
+            )}
             <button
               className={`space-chat-mode-btn ${chatMode === 'code' ? 'active' : ''}`}
               onClick={() => handleModeSwitch('code')}

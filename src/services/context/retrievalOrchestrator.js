@@ -845,6 +845,7 @@ export async function sendWithRetrieval({
   onToolProgress,
   onClarify,
   githubContext,
+  planContext,
   fileTree,
   _fileSizes,
   sceneObjects,
@@ -1833,7 +1834,7 @@ export async function sendWithRetrieval({
             : undefined;
         onToolProgress?.({ tool: tc.name, index: idx + 1, total: totalTools, status: 'executing', filePath: _progressFilePath });
         try {
-          const result = await executeWithRetry(tc, () => executeTool(tc.name, tc.arguments, githubContext, fileTree, { runSubAgent, depth: 0 }));
+          const result = await executeWithRetry(tc, () => executeTool(tc.name, tc.arguments, githubContext, fileTree, { runSubAgent, depth: 0, planContext }));
           if (tc.name === 'read_file' && result._fullContent) {
             const fp = normalizePath(tc.arguments?.path);
             // Overwrite the cache unconditionally (when not edited): read_file is

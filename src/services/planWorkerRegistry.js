@@ -1,3 +1,5 @@
+import { getProviderCooldownRemainingMs } from './zenService';
+
 const workers = new Map();
 const busyWorkers = new Set();
 
@@ -19,17 +21,65 @@ export function getPlanWorkers(spaceId) {
   return [...workers.values()].filter((worker) => worker.spaceId === spaceId);
 }
 
+export function getPlanWorker(spaceId, windowId) {
+  if (!spaceId || windowId == null) return null;
+  return workers.get(workerKey(spaceId, windowId)) || null;
+}
+
 export function isPlanWorkerBusy(spaceId, windowId) {
   return busyWorkers.has(workerKey(spaceId, windowId));
 }
 
+// A rate-limited worker can't take work right now even though it reports
+// idle — skip it so the next chat window's LLM can take over.
+function isWorkerCoolingDown(worker) {
+  try {
+    return getProviderCooldownRemainingMs(worker.providerId) > 0;
+  } catch {
+    return false;
+  }
+}
+
+function isWorkerEligible(spaceId, worker) {
+  return (
+    worker.configured &&
+    !worker.busy &&
+    !isPlanWorkerBusy(spaceId, worker.windowId) &&
+    !isWorkerCoolingDown(worker)
+  );
+}
+
 export function getAvailablePlanWorker(spaceId) {
   return getPlanWorkers(spaceId).find(
-    (worker) =>
-      worker.configured &&
-      !worker.busy &&
-      !isPlanWorkerBusy(spaceId, worker.windowId)
+    (worker) => isWorkerEligible(spaceId, worker)
   ) || null;
+}
+
+// Pick the worker for a plan run: the chat window bound to the plan gets
+// first claim, then any other idle configured window takes over (e.g. when
+// the bound LLM is busy or hit a provider rate limit).
+export function getPlanRunWorker(spaceId, boundWindowId) {
+  const ordered = [...getPlanWorkers(spaceId)].sort((a, b) => {
+    const aBound = a.windowId === boundWindowId ? 0 : 1;
+    const bBound = b.windowId === boundWindowId ? 0 : 1;
+    if (aBound !== bBound) return aBound - bBound;
+    return a.windowId - b.windowId;
+  });
+  return ordered.find((worker) => isWorkerEligible(spaceId, worker)) || null;
+}
+
+export async function waitForPlanRunWorker(
+  spaceId,
+  boundWindowId,
+  { timeoutMs = 8000, intervalMs = 150 } = {}
+) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() <= deadline) {
+    const worker = getPlanRunWorker(spaceId, boundWindowId);
+    if (worker) return worker;
+    await new Promise((resolve) => setTimeout(resolve, intervalMs));
+  }
+  return null;
 }
 
 export function hasConfiguredPlanWorker(spaceId) {

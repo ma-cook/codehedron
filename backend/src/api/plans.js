@@ -32,11 +32,36 @@ export async function resolvePlanItem(req, res, next) {
 }
 
 // GET /api/plans?spaceId=X — get active plan + tasks for a space
+// GET /api/plans?spaceId=X&all=1 — get ALL plans + tasks for a space
 router.get('/', async (req, res) => {
   const spaceId = req.query.spaceId || req.body?.spaceId;
   if (!spaceId) return res.status(400).json({ error: 'spaceId is required' });
 
   try {
+    // All-plans mode: every plan for the space with its tasks, oldest first
+    // so clients can key plan windows off creation order.
+    if (req.query.all === '1') {
+      const plansResult = await pool.query(
+        `SELECT * FROM plans WHERE space_id = $1 ORDER BY created_at ASC`,
+        [spaceId]
+      );
+      const tasksResult = await pool.query(
+        `SELECT * FROM plan_tasks WHERE space_id = $1
+         ORDER BY sort_order ASC, created_at ASC`,
+        [spaceId]
+      );
+      const tasksByPlan = new Map();
+      for (const task of tasksResult.rows) {
+        if (!tasksByPlan.has(task.plan_id)) tasksByPlan.set(task.plan_id, []);
+        tasksByPlan.get(task.plan_id).push(task);
+      }
+      const plans = plansResult.rows.map((plan) => ({
+        ...plan,
+        tasks: tasksByPlan.get(plan.id) || [],
+      }));
+      return res.json({ plans });
+    }
+
     // Get or create the active plan for this space
     let result = await pool.query(
       `SELECT * FROM plans WHERE space_id = $1 ORDER BY created_at DESC LIMIT 1`,
@@ -69,54 +94,37 @@ router.get('/', async (req, res) => {
   }
 });
 
-// POST /api/plans — create a new plan (replaces existing for the space)
+// POST /api/plans — create a new plan (spaces may hold many plans; each chat
+// window's + button mints one and binds its LLM to it)
 router.post('/', async (req, res) => {
   const { spaceId, title } = req.body;
   if (!spaceId) return res.status(400).json({ error: 'spaceId is required' });
 
-  const client = await pool.connect();
   try {
-    await client.query('BEGIN');
-
-    const activeTask = await client.query(
-      `SELECT id FROM plan_tasks
-       WHERE space_id = $1 AND status IN ('working_on', 'to_review')
-       LIMIT 1`,
-      [spaceId]
-    );
-    if (activeTask.rows.length > 0) {
-      await client.query('ROLLBACK');
-      return res.status(409).json({
-        error: 'Finish or reject the active plan task before creating a new plan',
-      });
-    }
-
-    // Delete existing plan and its tasks for this space
-    const existing = await client.query(
-      `SELECT id FROM plans WHERE space_id = $1`,
-      [spaceId]
-    );
-    if (existing.rows.length > 0) {
-      const oldPlanId = existing.rows[0].id;
-      await client.query(`DELETE FROM plan_tasks WHERE plan_id = $1`, [oldPlanId]);
-      await client.query(`DELETE FROM plans WHERE id = $1`, [oldPlanId]);
-    }
-
-    // Create new plan
-    const result = await client.query(
+    const result = await pool.query(
       `INSERT INTO plans (space_id, title) VALUES ($1, $2) RETURNING *`,
       [spaceId, title || 'Plan']
     );
-
-    await client.query('COMMIT');
     const plan = result.rows[0];
     res.status(201).json({ ...plan, tasks: [] });
   } catch (err) {
-    await client.query('ROLLBACK');
     console.error('Create plan error:', err);
     res.status(500).json({ error: 'Failed to create plan' });
-  } finally {
-    client.release();
+  }
+});
+
+// GET /api/plans/:planId — get one plan + its tasks
+planItemRouter.get('/', async (req, res) => {
+  const plan = req.plan;
+  try {
+    const tasksResult = await pool.query(
+      `SELECT * FROM plan_tasks WHERE plan_id = $1 ORDER BY sort_order ASC, created_at ASC`,
+      [plan.id]
+    );
+    res.json({ ...plan, tasks: tasksResult.rows });
+  } catch (err) {
+    console.error('Get plan item error:', err);
+    res.status(500).json({ error: 'Failed to get plan' });
   }
 });
 

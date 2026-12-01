@@ -21,8 +21,7 @@ import {
 } from './workflowService';
 import {
   dispatchPlanTask,
-  waitForConfiguredPlanWorker,
-  stopPlanWorkers,
+  waitForPlanRunWorker,
 } from './planWorkerRegistry';
 import {
   createPlanPullRequest,
@@ -41,7 +40,8 @@ import { hasSearchReplaceMarkers } from './githubPushService';
 const REVIEW_POLL_MS = 15_000;
 const HEARTBEAT_MS = 20_000;
 
-let activeRun = null;
+// One run per plan; plans run concurrently on their own handles.
+const activeRuns = new Map();
 
 function getRepoCoordinates() {
   const state = useCodeStore.getState();
@@ -173,9 +173,11 @@ async function waitForReviewResolution(handle, coordinates, task, ticketId, defa
     }
 
     if (ticket.status === 'rejected') {
-      usePlanRunStore.getState().setLastFailedTaskId(task.id);
-      await usePlanStore.getState().refreshPlan();
-      const failedTask = usePlanStore.getState().tasks.find((item) => item.id === task.id);
+      usePlanRunStore.getState().setLastFailedTaskId(handle.planId, task.id);
+      await usePlanStore.getState().refreshPlan(handle.planId);
+      const failedTask = usePlanStore.getState()
+        .getPlanState(handle.planId).tasks
+        .find((item) => item.id === task.id);
       throw new Error(failedTask?.lastError || 'The plan task was rejected');
     }
 
@@ -196,7 +198,7 @@ async function waitForReviewResolution(handle, coordinates, task, ticketId, defa
       }
       if (sync.ok && sync.state === 'closed') {
         if (sync.ticket.planTask) applyPlanTask(sync.ticket.planTask);
-        usePlanRunStore.getState().setLastFailedTaskId(task.id);
+        usePlanRunStore.getState().setLastFailedTaskId(handle.planId, task.id);
         throw new Error('The pull request was closed without merging');
       }
     }
@@ -226,13 +228,13 @@ async function waitForReviewResolution(handle, coordinates, task, ticketId, defa
         defaultBranch,
         mergeCommitSha: mergeSha,
       });
-      await usePlanStore.getState().refreshPlan();
+      await usePlanStore.getState().refreshPlan(handle.planId);
       handle.baseContextLoaded = true;
       return 'merged';
     }
 
     if (ticket.status === 'committed') {
-      usePlanRunStore.getState().setStatus('running');
+      usePlanRunStore.getState().setStatus(handle.planId, 'running');
       const merged = await approveAndMergePlanPullRequest({ owner, repo, ticket });
       if (merged.ok) {
         applyWorkflowTicket(merged.ticket);
@@ -249,7 +251,7 @@ async function waitForReviewResolution(handle, coordinates, task, ticketId, defa
       }
 
       mergeError = merged.error;
-      usePlanRunStore.getState().setWaitingForPush(task.id, ticket.id, mergeError);
+      usePlanRunStore.getState().setWaitingForPush(handle.planId, task.id, ticket.id, mergeError);
       const sync = await syncPlanPullRequest({ owner, repo, ticket });
       if (sync.ok && sync.state === 'merged') {
         applyWorkflowTicket(sync.ticket);
@@ -266,11 +268,11 @@ async function waitForReviewResolution(handle, coordinates, task, ticketId, defa
       }
       if (sync.ok && sync.state === 'closed') {
         if (sync.ticket.planTask) applyPlanTask(sync.ticket.planTask);
-        usePlanRunStore.getState().setLastFailedTaskId(task.id);
+        usePlanRunStore.getState().setLastFailedTaskId(handle.planId, task.id);
         throw new Error('The pull request was closed without merging');
       }
     } else {
-      usePlanRunStore.getState().setWaitingForReview(task.id, ticket.id);
+      usePlanRunStore.getState().setWaitingForReview(handle.planId, task.id, ticket.id);
     }
 
     await sleep(handle, REVIEW_POLL_MS);
@@ -305,13 +307,13 @@ async function releaseClaim(handle, reason) {
 
 async function executeTask(handle, coordinates, task) {
   const { owner, repo } = coordinates;
-  const plan = usePlanStore.getState().plan;
+  const plan = usePlanStore.getState().getPlanState(handle.planId).plan;
   const auth = useAuthStore.getState().authState;
   const user = auth.user;
   const prompt = buildOrchestratedPlanRunPrompt(plan, task);
 
-  usePlanRunStore.getState().setStatus('running');
-  usePlanRunStore.getState().setCurrentTask(task.id);
+  usePlanRunStore.getState().setStatus(handle.planId, 'running');
+  usePlanRunStore.getState().setCurrentTask(handle.planId, task.id);
 
   let ticket = null;
   try {
@@ -326,17 +328,20 @@ async function executeTask(handle, coordinates, task) {
       planTaskId: task.id,
     });
     emitTicketCreated(ticket);
-    usePlanRunStore.getState().setCurrentTask(task.id, ticket.id);
+    usePlanRunStore.getState().setCurrentTask(handle.planId, task.id, ticket.id);
 
-    const worker = await waitForConfiguredPlanWorker(handle.spaceId);
+    // The chat window bound to this plan gets first claim on the task; when
+    // it is busy or rate-limited the next available window takes over.
+    const worker = await waitForPlanRunWorker(handle.spaceId, handle.boundWindowId);
     if (!worker) {
       throw new Error('No idle configured Code chat is available for this plan run');
     }
+    handle.activeWorker = worker;
 
     await syncLatestHead(handle, coordinates, handle.defaultBranch);
 
     const heartbeat = setInterval(() => {
-      heartbeatTaskApi(plan.id, task.id, handle.activeClaim?.claimToken).catch(() => {});
+      heartbeatTaskApi(handle.planId, task.id, handle.activeClaim?.claimToken).catch(() => {});
     }, HEARTBEAT_MS);
 
     let result;
@@ -349,6 +354,7 @@ async function executeTask(handle, coordinates, task) {
       });
     } finally {
       clearInterval(heartbeat);
+      handle.activeWorker = null;
     }
 
     if (handle.cancelled || result?.aborted) {
@@ -402,7 +408,7 @@ async function executeTask(handle, coordinates, task) {
     applyWorkflowTicket(pr.ticket);
     ticket = pr.ticket;
 
-    const finished = await finishTaskApi(plan.id, task.id, {
+    const finished = await finishTaskApi(handle.planId, task.id, {
       claimToken: handle.activeClaim?.claimToken,
       ticketId: ticket.id,
     });
@@ -410,7 +416,7 @@ async function executeTask(handle, coordinates, task) {
     if (finished?.task) applyPlanTask(finished.task);
 
     if (handle.cancelled) {
-      usePlanRunStore.getState().setStatus('idle');
+      usePlanRunStore.getState().setStatus(handle.planId, 'idle');
       return 'stopped';
     }
 
@@ -458,9 +464,9 @@ async function runPlan(handle) {
   }
   handle.defaultBranch = defaultBranch;
 
-  await usePlanStore.getState().refreshPlan();
-  const planState = usePlanStore.getState();
-  if (!planState.plan || planState.plan.spaceId !== handle.spaceId) {
+  await usePlanStore.getState().refreshPlan(handle.planId);
+  const planState = usePlanStore.getState().getPlanState(handle.planId);
+  if (!planState.plan) {
     throw new Error('No active plan in this space');
   }
   const hasRunnable = planState.tasks.some(
@@ -470,18 +476,17 @@ async function runPlan(handle) {
     throw new Error('All plan tasks are complete. Add another task to keep working.');
   }
 
-  const worker = await waitForConfiguredPlanWorker(handle.spaceId);
+  const worker = await waitForPlanRunWorker(handle.spaceId, handle.boundWindowId);
   if (!worker) {
     throw new Error('No idle configured Code chat is available. Open one or let the current chat finish, then try again.');
   }
 
-  runStore.start(handle.spaceId);
-  handle.planId = planState.plan.id;
+  runStore.start(handle.planId, handle.spaceId);
 
   while (!handle.cancelled) {
-    const currentPlan = usePlanStore.getState();
-    if (!currentPlan.plan || currentPlan.plan.id !== handle.planId) {
-      throw new Error('The active plan changed while the run was in progress');
+    const currentPlan = usePlanStore.getState().getPlanState(handle.planId);
+    if (!currentPlan.plan) {
+      throw new Error('The plan was deleted while the run was in progress');
     }
 
     const reviewTask = currentPlan.tasks.find((task) => task.status === 'to_review');
@@ -494,7 +499,7 @@ async function runPlan(handle) {
         defaultBranch
       );
       if (outcome === 'merged') {
-        usePlanRunStore.getState().setLastFailedTaskId(null);
+        usePlanRunStore.getState().setLastFailedTaskId(handle.planId, null);
         continue;
       }
       break;
@@ -504,7 +509,7 @@ async function runPlan(handle) {
       retryTaskId: handle.retryTaskId,
     });
     if (!claim?.task) {
-      usePlanRunStore.getState().setStatus('idle');
+      usePlanRunStore.getState().setStatus(handle.planId, 'idle');
       break;
     }
     handle.retryTaskId = null;
@@ -514,88 +519,93 @@ async function runPlan(handle) {
     };
     applyPlanTask(claim.task);
 
-    const task = usePlanStore.getState().tasks.find((item) => item.id === claim.task.id)
+    const task = usePlanStore.getState().getPlanState(handle.planId).tasks
+      .find((item) => item.id === claim.task.id)
       || claim.task;
     const outcome = await executeTask(handle, coordinates, task);
     handle.activeClaim = null;
     if (outcome === 'merged') {
-      usePlanRunStore.getState().setLastFailedTaskId(null);
+      usePlanRunStore.getState().setLastFailedTaskId(handle.planId, null);
       continue;
     }
     break;
   }
 }
 
-export async function startPlanRun({ spaceId, ensureWorkers }) {
-  if (activeRun) return false;
+export async function startPlanRun({ spaceId, planId, boundWindowId, ensureWorkers }) {
+  if (!planId || activeRuns.has(planId)) return false;
 
   const runStore = usePlanRunStore.getState();
   const handle = {
     spaceId,
-    planId: null,
+    planId,
+    boundWindowId: boundWindowId ?? null,
     defaultBranch: null,
-    retryTaskId: runStore.lastFailedTaskId,
+    retryTaskId: runStore.getRun(planId).lastFailedTaskId,
     activeClaim: null,
+    activeWorker: null,
     baseContextLoaded: false,
     cancelled: false,
     timers: new Map(),
   };
 
-  runStore.clearError();
-  runStore.setStatus('running');
-  runStore.setLastFailedTaskId(runStore.lastFailedTaskId);
+  runStore.clearError(planId);
+  runStore.setStatus(planId, 'running');
+  runStore.setLastFailedTaskId(planId, runStore.getRun(planId).lastFailedTaskId);
 
   const promise = (async () => {
     try {
       await ensureWorkers?.();
       await runPlan(handle);
-      if (!handle.cancelled) usePlanRunStore.getState().setStatus('idle');
+      if (!handle.cancelled) usePlanRunStore.getState().setStatus(planId, 'idle');
     } catch (err) {
       if (handle.cancelled) {
-        usePlanRunStore.getState().setStatus('idle');
+        usePlanRunStore.getState().setStatus(planId, 'idle');
       } else {
-        usePlanRunStore.getState().setError(err.message || 'Plan run failed');
+        usePlanRunStore.getState().setError(planId, err.message || 'Plan run failed');
       }
     } finally {
       clearTimers(handle);
       handle.activeClaim = null;
-      activeRun = null;
+      handle.activeWorker = null;
+      activeRuns.delete(planId);
     }
   })();
 
-  activeRun = { handle, promise };
+  activeRuns.set(planId, { handle, promise });
   return true;
 }
 
-export async function stopPlanRun() {
-  if (!activeRun) return;
-  const { handle, promise } = activeRun;
+export async function stopPlanRun(planId) {
+  if (!activeRuns.has(planId)) return;
+  const { handle, promise } = activeRuns.get(planId);
   handle.cancelled = true;
-  usePlanRunStore.getState().setStatus('stopping');
-  stopPlanWorkers(handle.spaceId);
+  usePlanRunStore.getState().setStatus(planId, 'stopping');
+  // Stop only this run's dispatched worker — other plans may be running
+  // concurrently on their own chat windows.
+  handle.activeWorker?.stop?.();
   clearTimers(handle);
   await releaseClaim(handle, 'Plan run stopped');
   await promise;
-  usePlanRunStore.getState().setStatus('idle');
+  usePlanRunStore.getState().setStatus(planId, 'idle');
 }
 
-export function isPlanRunActive() {
-  return !!activeRun;
+export function isPlanRunActive(planId) {
+  if (planId != null) return activeRuns.has(planId);
+  return activeRuns.size > 0;
 }
 
 export async function deletePlanTask(task) {
   if (!task || !task.id) return false;
-  const run = usePlanRunStore.getState();
-  const plan = usePlanStore.getState().plan;
+  const run = usePlanRunStore.getState().getRun(task.planId);
 
   const isActiveTask = task.status === 'working_on' || task.status === 'to_review';
   if (
-    activeRun
+    activeRuns.has(task.planId)
     && isActiveTask
-    && run.spaceId === task.spaceId
     && (run.currentTaskId === task.id || task.status === 'working_on')
   ) {
-    await stopPlanRun();
+    await stopPlanRun(task.planId);
   }
 
   const coordinates = getRepoCoordinates();
@@ -612,12 +622,17 @@ export async function deletePlanTask(task) {
     await rejectPlanTicket(ticket, 'Plan task deleted');
   }
 
-  if (plan) {
-    await removeTaskApi(plan.id, task.id);
-    usePlanStore.setState((state) => ({
-      tasks: state.tasks.filter((item) => item.id !== task.id),
-    }));
-  }
+  await removeTaskApi(task.planId, task.id);
+  usePlanStore.setState((state) => {
+    const tasks = state.tasksByPlan[task.planId];
+    if (!tasks) return state;
+    return {
+      tasksByPlan: {
+        ...state.tasksByPlan,
+        [task.planId]: tasks.filter((item) => item.id !== task.id),
+      },
+    };
+  });
 
   return true;
 }
