@@ -55,7 +55,7 @@ import TopBar from './TopBar';
 import SvgDrawOverlay2D from './SvgDrawOverlay2D';
 import { OrganizationManager } from '../landing/components/OrganizationManager';
 import { signOut } from '../services/authService';
-import SpaceChat, { SPACE_CHAT_DEFAULT_WIDTH, SPACE_CHAT_DEFAULT_HEIGHT, SPACE_CHAT_GAP, CHAT_BOUNDS_LEFT, CHAT_BOUNDS_TOP, CHAT_BOUNDS_MARGIN } from './SpaceChat';
+import SpaceChat, { SPACE_CHAT_DEFAULT_WIDTH, SPACE_CHAT_DEFAULT_HEIGHT, SPACE_CHAT_GAP, CHAT_BOUNDS_LEFT, CHAT_BOUNDS_TOP, CHAT_BOUNDS_MARGIN, GROUP_CHAT_WINDOW_ID } from './SpaceChat';
 
 const defaultChatLayout = {
   x: CHAT_BOUNDS_LEFT,
@@ -790,19 +790,11 @@ const UIOverlay = ({
   }, [lastCommitSha, currentSpaceId]);
 
   const [chatOpen, setChatOpen] = useState(false);
+  const [groupChatOpen, setGroupChatOpen] = useState(false);
   const [loginTooltipVisible, setLoginTooltipVisible] = useState(false);
   const [chatTooltipVisible, setChatTooltipVisible] = useState(false);
-  const [chatMenuOpen, setChatMenuOpen] = useState(false);
   const [chatLaunchRequest, setChatLaunchRequest] = useState(null);
-  const chatSplitRef = useRef(null);
-  const chatMenuOpenTimerRef = useRef(null);
-  const chatMenuCloseTimerRef = useRef(null);
   const chatLocked = !user;
-
-  useEffect(() => () => {
-    clearTimeout(chatMenuOpenTimerRef.current);
-    clearTimeout(chatMenuCloseTimerRef.current);
-  }, []);
 
   // Remember that this user has logged in so the first-visit login tooltip
   // never shows again for previously-logged-in users.
@@ -1022,8 +1014,27 @@ const UIOverlay = ({
       showGithub,
       id: (prev?.id || 0) + 1,
     }));
-    setChatMenuOpen(false);
   }, [currentSpaceId, chatLocked]);
+
+  // Dedicated group chat window: a singleton per space, toggled from its own
+  // launcher button beneath Chat & AI. Kept fully separate from the AI chat
+  // windows (no archive entry, no "+ new window" nesting). On first open it
+  // cascades off the primary window's layout so the two don't overlap.
+  const handleToggleGroupChat = useCallback(() => {
+    if (!currentSpaceId || chatLocked) return;
+    setGroupChatOpen((open) => {
+      if (open) return false;
+      const layouts = useChatWindowStore.getState().layouts;
+      if (!layouts[GROUP_CHAT_WINDOW_ID]) {
+        const anchor = layouts[0] || defaultChatLayout;
+        useChatWindowStore.getState().setLayout(
+          GROUP_CHAT_WINDOW_ID,
+          cascadeWindowLayout(anchor)
+        );
+      }
+      return true;
+    });
+  }, [currentSpaceId, chatLocked, cascadeWindowLayout]);
 
   // AI button on an SVG plane (SvgPlaneUI) — open the primary chat in code
   // mode, pre-configured for the plane's saved SVG file. The event detail
@@ -1051,37 +1062,6 @@ const UIOverlay = ({
     window.addEventListener('svg-plane-ai-chat', handleSvgPlaneAiChat);
     return () => window.removeEventListener('svg-plane-ai-chat', handleSvgPlaneAiChat);
   }, [chatLocked]);
-
-  const handleChatSplitEnter = useCallback(() => {
-    if (chatLocked) return;
-    clearTimeout(chatMenuOpenTimerRef.current);
-    clearTimeout(chatMenuCloseTimerRef.current);
-    chatMenuOpenTimerRef.current = setTimeout(() => setChatMenuOpen(true), 140);
-  }, [chatLocked]);
-
-  const handleChatSplitLeave = useCallback(() => {
-    clearTimeout(chatMenuOpenTimerRef.current);
-    clearTimeout(chatMenuCloseTimerRef.current);
-    chatMenuCloseTimerRef.current = setTimeout(() => setChatMenuOpen(false), 180);
-  }, []);
-
-  useEffect(() => {
-    if (!chatMenuOpen) return;
-    const handlePointerDown = (event) => {
-      if (chatSplitRef.current && !chatSplitRef.current.contains(event.target)) {
-        setChatMenuOpen(false);
-      }
-    };
-    const handleKeyDown = (event) => {
-      if (event.key === 'Escape') setChatMenuOpen(false);
-    };
-    document.addEventListener('mousedown', handlePointerDown);
-    document.addEventListener('keydown', handleKeyDown);
-    return () => {
-      document.removeEventListener('mousedown', handlePointerDown);
-      document.removeEventListener('keydown', handleKeyDown);
-    };
-  }, [chatMenuOpen]);
 
   // Keep the archive store's cached list in sync with the current space so the
   // numbered icon bar below the top bar reflects the persisted archive.
@@ -3012,7 +2992,8 @@ const UIOverlay = ({
         ) : null}
         </div>
 
-        {/* Comms container - sits below the tools panel; chat icon shows greyed-out for non-logged-in users */}
+        {/* Comms container - sits below the tools panel; chat icons show greyed-out for non-logged-in users.
+            Stacked launchers: Chat & AI (Plan/Code chat) on top, Group chat beneath it. */}
         {(currentSpaceId || (trialMode && !user)) && (
           <div className="coms-container">
             <div
@@ -3026,89 +3007,62 @@ const UIOverlay = ({
                   <div className="chat-tooltip">login to access the chat window</div>
                 </>
               )}
-              <div
-                className="chat-split"
-                ref={chatSplitRef}
-                onMouseEnter={handleChatSplitEnter}
-                onMouseLeave={handleChatSplitLeave}
-              >
-                <button
-                  className={`shape-button chat-split-main${chatLocked ? ' shape-button--locked' : ''}${(chatOpen || chatWindows.length > 0) && !chatLocked ? ' shape-button--active' : ''}`}
-                  onClick={() => {
-                    if (chatLocked) {
-                      setChatTooltipVisible((v) => !v);
-                      return;
-                    }
-                    setChatMenuOpen(false);
+              <button
+                className={`shape-button chat-split-main${chatLocked ? ' shape-button--locked' : ''}${(chatOpen || chatWindows.length > 0) && !chatLocked ? ' shape-button--active' : ''}`}
+                onClick={() => {
+                  if (chatLocked) {
+                    setChatTooltipVisible((v) => !v);
+                    return;
+                  }
+                  if (chatOpen || chatWindows.length > 0) {
                     handleToggleAllChats();
-                  }}
-                  title={chatLocked ? 'login to access the chat window' : 'Chat & AI'}
-                  aria-label={chatLocked ? 'login to access the chat window' : 'Chat & AI'}
-                >
-                  ✦
-                </button>
-                {!chatLocked && (
-                  <button
-                    type="button"
-                    className={`chat-split-caret${chatMenuOpen ? ' open' : ''}`}
-                    onClick={() => setChatMenuOpen((v) => !v)}
-                    onFocus={() => setChatMenuOpen(true)}
-                    aria-label="Chat options"
-                    aria-haspopup="menu"
-                    aria-expanded={chatMenuOpen}
-                    title="Chat options"
-                  >
-                    ▾
-                  </button>
-                )}
-                {!chatLocked && chatMenuOpen && (
-                  <div className="chat-split-menu" role="menu" aria-label="Chat options">
-                    <button
-                      type="button"
-                      role="menuitem"
-                      className="chat-split-item"
-                      onClick={() => openChatMode('group')}
-                    >
-                      <span className="chat-split-item-icon" aria-hidden="true">◎</span>
-                      <span className="chat-split-item-text">
-                        <strong>Group chat</strong>
-                        <small>Talk with everyone in this space</small>
-                      </span>
-                    </button>
-                    <button
-                      type="button"
-                      role="menuitem"
-                      className="chat-split-item"
-                      onClick={() => openChatMode('plan')}
-                    >
-                      <span className="chat-split-item-icon" aria-hidden="true">✦</span>
-                      <span className="chat-split-item-text">
-                        <strong>Ask AI</strong>
-                        <small>Plan architecture or ask a question</small>
-                      </span>
-                    </button>
-                    <button
-                      type="button"
-                      role="menuitem"
-                      className="chat-split-item"
-                      onClick={() => openChatMode('code', { showGithub: true })}
-                    >
-                      <span className="chat-split-item-icon" aria-hidden="true">⌁</span>
-                      <span className="chat-split-item-text">
-                        <strong>Code &amp; scan</strong>
-                        <small>Connect GitHub, pick a repo, scan</small>
-                      </span>
-                    </button>
-                  </div>
-                )}
-              </div>
+                  } else {
+                    // Opening from closed lands the primary chat straight in
+                    // Plan mode; Code stays reachable via the header tabs.
+                    handleToggleAllChats();
+                    openChatMode('plan');
+                  }
+                }}
+                title={chatLocked ? 'login to access the chat window' : 'Chat & AI'}
+                aria-label={chatLocked ? 'login to access the chat window' : 'Chat & AI'}
+              >
+                ✦
+              </button>
+            </div>
+            <div
+              className="chat-tooltip-row"
+              onMouseEnter={chatLocked ? () => setChatTooltipVisible(true) : undefined}
+              onMouseLeave={chatLocked ? () => setChatTooltipVisible(false) : undefined}
+            >
+              {chatLocked && chatTooltipVisible && (
+                <>
+                  <span className="chat-tooltip-line" />
+                  <div className="chat-tooltip">login to access the chat window</div>
+                </>
+              )}
+              <button
+                type="button"
+                className={`shape-button chat-group-main${chatLocked ? ' shape-button--locked' : ''}${groupChatOpen && !chatLocked ? ' shape-button--active' : ''}`}
+                onClick={() => {
+                  if (chatLocked) {
+                    setChatTooltipVisible((v) => !v);
+                    return;
+                  }
+                  handleToggleGroupChat();
+                }}
+                title={chatLocked ? 'login to access the chat window' : 'Group chat'}
+                aria-label={chatLocked ? 'login to access the chat window' : 'Group chat'}
+                aria-pressed={groupChatOpen}
+              >
+                ◎
+              </button>
             </div>
           </div>
         )}
       </div>
 
-      {/* Group chat window - opens at the top-left of the chat area.
-          Keyed per space: chat state (plan/code history, mode) loads from
+      {/* Primary AI chat window (Plan/Code) - opens at the top-left of the chat
+          area. Keyed per space: chat state (plan/code history, mode) loads from
           per-space localStorage on mount only, so switching spaces must
           remount the chat or the previous space's history persists and the
           debounced persist effects write it into the new space's keys. */}
@@ -3129,7 +3083,26 @@ const UIOverlay = ({
         />
       ))}
 
-      {/* Unified progress toast — bottom-right, handles scan, render, and data
+      {/* Dedicated group chat window - its own space chat window, toggled from
+          the group chat button beneath Chat & AI. Uses the sentinel negative
+          windowId so it never collides with AI windows, stays out of the
+          archive bar, and keeps its group-only mode. Keyed per space so the
+          socket history/subscription remounts on space switch. */}
+      {!trialMode && (
+        <ChatWindowInstance
+          key={currentSpaceId ? `group-${currentSpaceId}` : 'group-no-space'}
+          windowId={GROUP_CHAT_WINDOW_ID}
+          variant="group"
+          spaceId={currentSpaceId}
+          user={user}
+          isOpen={groupChatOpen && !chatLocked}
+          onClose={() => setGroupChatOpen(false)}
+          onCreateObject={onCreateObject}
+          onDiagramGenerated={handleChatDiagramGenerated}
+        />
+      )}
+
+      {/* Unified progress toast - bottom-right, handles scan, render, and data
           loading.  Isolated in a memoized child so progressive-mount progress
           writes don't re-render the whole overlay. */}
       <ProgressToast />

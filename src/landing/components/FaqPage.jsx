@@ -212,10 +212,11 @@ const FaqPage = ({ onClose }) => (
 
         <Section id="chat" title="SpaceChat, GitHub, and repository scanning">
           <p>
-            Open the ✦ Chat &amp; AI button near the lower-left tools panel. The
-            small arrow opens chat options: Group chat, Ask AI, and Code &amp; scan.
-            Chat requires a logged-in account; anonymous visitors see a locked
-            chat button.
+            Open the ✦ Chat &amp; AI button near the lower-left tools panel. It
+            opens the AI chat straight in Plan mode; switch to Code from the
+            tabs in the chat header. The ◎ Group chat button directly beneath
+            opens the space-wide group chat in its own window. Chat requires a
+            logged-in account; anonymous visitors see locked chat buttons.
           </p>
           <StepList
             items={[

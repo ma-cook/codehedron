@@ -137,10 +137,17 @@ export const CHAT_BOUNDS_LEFT = 88;
 export const CHAT_BOUNDS_TOP = 72;
 export const CHAT_BOUNDS_MARGIN = 16;
 
+// Sentinel window id for the dedicated group chat window. Negative ids are
+// excluded from the AI window archive and use their own localStorage keys.
+export const GROUP_CHAT_WINDOW_ID = -1;
+
 const MAX_PERSISTED_MESSAGES = 50;
 
+const AI_CHAT_MODES = ['plan', 'code'];
+const GROUP_CHAT_MODES = ['group'];
+
 const chatStorageKey = (spaceId, suffix, windowId) =>
-  windowId > 0 ? `chat:${spaceId}:${suffix}:w${windowId}` : `chat:${spaceId}:${suffix}`;
+  windowId !== 0 ? `chat:${spaceId}:${suffix}:w${windowId}` : `chat:${spaceId}:${suffix}`;
 
 function loadPersistedMessages(spaceId, mode, windowId) {
   try {
@@ -158,8 +165,8 @@ function persistMessages(spaceId, mode, messages, windowId) {
 
 function loadPersistedMode(spaceId, windowId) {
   try {
-    return localStorage.getItem(chatStorageKey(spaceId, 'mode', windowId)) || 'group';
-  } catch { return 'group'; }
+    return localStorage.getItem(chatStorageKey(spaceId, 'mode', windowId)) || 'plan';
+  } catch { return 'plan'; }
 }
 
 function persistMode(spaceId, mode, windowId) {
@@ -202,8 +209,14 @@ function persistWindowLlm(windowId, key, value) {
   } catch { /* ignore */ }
 }
 
-const SpaceChat = ({ spaceId, user, isOpen, onClose, onCreateObject, onDiagramGenerated, onAddChat, windowId = 0, layout, onLayoutChange, launchRequest }) => {
+const SpaceChat = ({ spaceId, user, isOpen, onClose, onCreateObject, onDiagramGenerated, onAddChat, windowId = 0, layout, onLayoutChange, launchRequest, variant = 'ai' }) => {
   const isPrimary = windowId === 0;
+  // Group-variant windows host only the real-time group chat; AI windows host
+  // the Plan/Code LLM modes. The dedicated group window is opened from its own
+  // toolbar button and never joins the AI window archive.
+  const isGroupOnly = variant === 'group';
+  const availableModes = isGroupOnly ? GROUP_CHAT_MODES : AI_CHAT_MODES;
+  const canSwitchModes = availableModes.length > 1;
 
   const [isExpanded, setIsExpanded] = useState(false);
   const [dragging, setDragging] = useState(null);
@@ -319,7 +332,11 @@ const SpaceChat = ({ spaceId, user, isOpen, onClose, onCreateObject, onDiagramGe
     el.style.height = Math.min(el.scrollHeight, 200) + 'px';
   }, [input, isExpanded]);
 
-  const [chatMode, setChatMode] = useState(() => loadPersistedMode(spaceId, windowId));
+  const [chatMode, setChatMode] = useState(() => {
+    if (isGroupOnly) return 'group';
+    const persisted = loadPersistedMode(spaceId, windowId);
+    return AI_CHAT_MODES.includes(persisted) ? persisted : 'plan';
+  });
   const [planMessages, setPlanMessages] = useState(() => loadPersistedMessages(spaceId, 'plan', windowId));
   const [codeMessages, setCodeMessages] = useState(() => loadPersistedMessages(spaceId, 'code', windowId));
   const [streaming, setStreaming] = useState(false);
@@ -347,10 +364,13 @@ const SpaceChat = ({ spaceId, user, isOpen, onClose, onCreateObject, onDiagramGe
   planMessagesRef.current = planMessages;
   const codeMessagesRef = useRef(codeMessages);
   codeMessagesRef.current = codeMessages;
-  useEffect(() => () => {
-    persistMessages(spaceIdRef.current, 'plan', planMessagesRef.current, windowId);
-    persistMessages(spaceIdRef.current, 'code', codeMessagesRef.current, windowId);
-  }, [windowId]);
+  useEffect(() => {
+    if (isGroupOnly) return undefined;
+    return () => {
+      persistMessages(spaceIdRef.current, 'plan', planMessagesRef.current, windowId);
+      persistMessages(spaceIdRef.current, 'code', codeMessagesRef.current, windowId);
+    };
+  }, [windowId, isGroupOnly]);
 
   // Pending clarification from the LLM's ask_user tool. While set, the run is
   // paused waiting on the user; the resolver carries their answer back to the
@@ -467,7 +487,7 @@ const SpaceChat = ({ spaceId, user, isOpen, onClose, onCreateObject, onDiagramGe
   }, [isPrimary, llmProviderId, llmApiKey, llmSelectedModel, llmReasoningEffort]);
 
   useEffect(() => {
-    if (isPrimary) return;
+    if (isPrimary || isGroupOnly) return;
     let cancelled = false;
     readStoredSecret(`llm:window:${windowId}:apiKey`)
       .then((key) => {
@@ -476,7 +496,7 @@ const SpaceChat = ({ spaceId, user, isOpen, onClose, onCreateObject, onDiagramGe
       })
       .catch(() => { /* ignore */ });
     return () => { cancelled = true; };
-  }, [isPrimary, windowId]);
+  }, [isPrimary, isGroupOnly, windowId]);
 
   useEffect(() => {
     if (spaceId) useCodeStore.getState().setSpaceId(spaceId);
@@ -615,14 +635,16 @@ const SpaceChat = ({ spaceId, user, isOpen, onClose, onCreateObject, onDiagramGe
   }, [spaceId, chatMode, hasMore, loadingMore]);
 
   useEffect(() => {
+    if (isGroupOnly) return undefined;
     const timer = setTimeout(() => persistMessages(spaceId, 'plan', planMessages, windowId), 1000);
     return () => clearTimeout(timer);
-  }, [spaceId, planMessages, windowId]);
+  }, [spaceId, planMessages, windowId, isGroupOnly]);
 
   useEffect(() => {
+    if (isGroupOnly) return undefined;
     const timer = setTimeout(() => persistMessages(spaceId, 'code', codeMessages, windowId), 1000);
     return () => clearTimeout(timer);
-  }, [spaceId, codeMessages, windowId]);
+  }, [spaceId, codeMessages, windowId, isGroupOnly]);
 
   const handleSend = useCallback(async () => {
     const text = input.trim();
@@ -1396,7 +1418,7 @@ const SpaceChat = ({ spaceId, user, isOpen, onClose, onCreateObject, onDiagramGe
   sendCodeTextRef.current = sendCodeText;
 
   useEffect(() => {
-    if (!spaceId) return undefined;
+    if (!spaceId || isGroupOnly) return undefined;
     const worker = {
       spaceId,
       windowId,
@@ -1426,7 +1448,7 @@ const SpaceChat = ({ spaceId, user, isOpen, onClose, onCreateObject, onDiagramGe
     };
     registerPlanWorker(worker);
     return () => unregisterPlanWorker(spaceId, windowId);
-  }, [spaceId, windowId]);
+  }, [spaceId, windowId, isGroupOnly]);
 
   const handleKeyDown = useCallback(
     (e) => {
@@ -1441,13 +1463,14 @@ const SpaceChat = ({ spaceId, user, isOpen, onClose, onCreateObject, onDiagramGe
   );
 
   const handleModeSwitch = useCallback((mode) => {
+    if (!availableModes.includes(mode)) return;
     setChatMode(mode);
     persistMode(spaceId, mode, windowId);
     setLlmError(null);
     setAuthError(null);
     setAssociatedCount(0);
     setPushNotification(null);
-  }, [spaceId, windowId]);
+  }, [spaceId, windowId, availableModes]);
 
   const handleStop = useCallback(() => {
     // Unblock a pending clarification so the harness's awaited promise settles
@@ -1584,10 +1607,10 @@ const SpaceChat = ({ spaceId, user, isOpen, onClose, onCreateObject, onDiagramGe
     } catch { /* ignore */ }
   }, []);
 
-  // Apply a one-shot launch request from the toolbar split menu. The nonce is
-  // tracked so closing and manually reopening the window keeps the user's mode.
+  // Apply a one-shot launch request from the toolbar. The nonce is tracked so
+  // closing and manually reopening the window keeps the user's mode.
   useEffect(() => {
-    if (!isOpen || !launchRequest) return;
+    if (isGroupOnly || !isOpen || !launchRequest) return;
     if (handledLaunchRequestRef.current === launchRequest.id) return;
     handledLaunchRequestRef.current = launchRequest.id;
 
@@ -1605,7 +1628,7 @@ const SpaceChat = ({ spaceId, user, isOpen, onClose, onCreateObject, onDiagramGe
       setInput(launchRequest.prefill);
     }
     requestAnimationFrame(() => textareaRef.current?.focus());
-  }, [isOpen, launchRequest, handleModeSwitch, handleFetchRepos]);
+  }, [isGroupOnly, isOpen, launchRequest, handleModeSwitch, handleFetchRepos]);
 
   const applyGithubSelection = (repo) => {
     const cs = useCodeStore.getState();
@@ -1910,26 +1933,24 @@ const SpaceChat = ({ spaceId, user, isOpen, onClose, onCreateObject, onDiagramGe
       }}
     >
       <div className="space-chat-header" onMouseDown={handleDragStart}>
-        <div className="space-chat-mode-toggle">
-          <button
-            className={`space-chat-mode-btn ${chatMode === 'group' ? 'active' : ''}`}
-            onClick={() => handleModeSwitch('group')}
-          >
-            Group
-          </button>
-          <button
-            className={`space-chat-mode-btn ${chatMode === 'plan' ? 'active' : ''}`}
-            onClick={() => handleModeSwitch('plan')}
-          >
-            Plan
-          </button>
-          <button
-            className={`space-chat-mode-btn ${chatMode === 'code' ? 'active' : ''}`}
-            onClick={() => handleModeSwitch('code')}
-          >
-            Code
-          </button>
-        </div>
+        {canSwitchModes ? (
+          <div className="space-chat-mode-toggle">
+            <button
+              className={`space-chat-mode-btn ${chatMode === 'plan' ? 'active' : ''}`}
+              onClick={() => handleModeSwitch('plan')}
+            >
+              Plan
+            </button>
+            <button
+              className={`space-chat-mode-btn ${chatMode === 'code' ? 'active' : ''}`}
+              onClick={() => handleModeSwitch('code')}
+            >
+              Code
+            </button>
+          </div>
+        ) : (
+          <span className="space-chat-title">Group chat</span>
+        )}
         <div className="space-chat-header-actions">
           {(chatMode === 'plan' || chatMode === 'code') && (
             <button
