@@ -852,6 +852,23 @@ export async function sendWithRetrieval({
   llmConfig,
 }) {
   let currentMessages = [...messages];
+
+  // Entry clamp: some callers ship oversized single messages (e.g. context
+  // builders that fall back to passing recent chat history verbatim). A single
+  // giant message cannot be reclaimed by the pair-based compactor — it alone
+  // can blow the harness cap several times over and the run then pays full
+  // provider round-trips for it every round. Truncate any non-system message
+  // over the tool-result cap at entry; the model can re-fetch precise content
+  // with read_file/search instead.
+  currentMessages = currentMessages.map((m) => {
+    if (m.role === 'system' || typeof m.content !== 'string') return m;
+    if (m.content.length <= MAX_TOOL_RESULT_CHARS) return m;
+    return {
+      ...m,
+      content: m.content.slice(0, MAX_TOOL_RESULT_CHARS) + TRUNCATION_WARNING,
+    };
+  });
+
   let finalText = '';
   let rounds = 0;
   let consecutiveUnhelpfulRounds = 0;
@@ -1113,10 +1130,28 @@ export async function sendWithRetrieval({
         currentMessages = await compressMessages(currentMessages, { summarizerFn: summarizeOldRound, forceHard: true, fileContents: originalFileContents });
         console.warn(`[ToolRound] Hard compaction: ${currentMessages.length} messages (${estimateMessagesSize(currentMessages)} chars)`);
       }
-      console.log(`[ToolRound] Compressed to ${currentMessages.length} messages (${estimateMessagesSize(currentMessages)} chars)`);
+      const postCompressSize = estimateMessagesSize(currentMessages);
+      console.log(`[ToolRound] Compressed to ${currentMessages.length} messages (${postCompressSize} chars)`);
+      // Diagnostics: when compaction reclaims almost nothing, the bulk of the
+      // context sits in message types the pair-compactor cannot touch (system,
+      // user/few-shot, plain history, oversized assistant text). Log the
+      // largest messages so the whale is identifiable from a single run.
+      if (postCompressSize > COMPRESSION_TARGET && preCompressSize > 0
+          && (preCompressSize - postCompressSize) / preCompressSize < 0.01) {
+        const largest = currentMessages
+          .map((m, i) => ({
+            i,
+            role: m.role,
+            size: (m.content || '').length,
+            preview: (m.content || '').replace(/\s+/g, ' ').slice(0, 80),
+          }))
+          .sort((a, b) => b.size - a.size)
+          .slice(0, 5);
+        console.warn(`[ToolRound] Compaction reclaimed <1% — largest messages: ${largest.map((m) => `#${m.i}(${m.role}) ${m.size} chars "${m.preview}"`).join(' | ')}`);
+      }
       // Fix 3: only re-inject a digest when compression actually reclaimed
-      // something — otherwise it would only re-bloat the context for no benefit.
-      const compressionReclaimed = estimateMessagesSize(currentMessages) < preCompressSize;
+      // something - otherwise it would only re-bloat the context for no benefit.
+      const compressionReclaimed = postCompressSize < preCompressSize;
 
       // P1: never leave the model blind after compaction. Rebuild the digest from
       // the persistent read store (which survives stubbing) and re-inject it, so
@@ -1126,7 +1161,7 @@ export async function sendWithRetrieval({
       // Fix 3: skip the injection entirely when compression found nothing to
       // reclaim — a digest would only re-bloat the context for no benefit. Also
       // never inject if compression still could not fit under the cap.
-      if (compressionReclaimed && estimateMessagesSize(currentMessages) <= MAX_CONTEXT_CHARS) {
+      if (compressionReclaimed && postCompressSize <= MAX_CONTEXT_CHARS) {
         try {
           const digest = await synthesizeFindingsDigest(currentMessages, {
             originalFileContents,
