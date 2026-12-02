@@ -51,6 +51,26 @@ export const getTreeSitterLanguage = (filePath) => {
 };
 
 /**
+ * Plain-text web assets (styles, markup, data, docs) that should be part of
+ * the search/read corpus but never parsed into diagram nodes. The structure
+ * classifiers (browser + backend) tag these files with type 'text' so they
+ * are fetched and captured into repoFileContents, while processSingleFile
+ * skips structure extraction for them. Before this existed, CSS files were
+ * dropped from the corpus entirely: list_files advertised them while every
+ * read/search answered "not found", and the LLM burned its rounds hunting
+ * stylesheets it could never open.
+ * Lockfiles are excluded (multi-MB generated JSON/YAML).
+ */
+const TEXT_ASSET_PATTERN = /\.(css|scss|sass|less|html?|json|md|txt|csv|ya?ml|toml)$/i;
+const LOCKFILE_PATTERN = /(^|[-_])lock(\.|$)/i;
+export const isTextAssetPath = (filePath) => {
+  const name = (filePath || '').split('/').pop();
+  if (!name) return false;
+  if (LOCKFILE_PATTERN.test(name)) return false;
+  return TEXT_ASSET_PATTERN.test(name);
+};
+
+/**
  * Helper to determine file context based on path
  * @param {string} filePath - Path to the file
  * @returns {Object} - Object with boolean flags for file type
@@ -1513,6 +1533,16 @@ const pkgContent = await options.fetchFile('package.json');
       } = ctx;
 
       const fileContext = analyzeFile(file.path, repoType);
+
+      // Text assets (styles/markup/data/docs) are corpus-only: they are
+      // fetched and captured into repoFileContents for search/read/edit, but
+      // never parsed into diagram nodes. Record their size for the prompt's
+      // file tree and skip all structure extraction — no basename
+      // registration, no AST parse, no node creation.
+      if (file.type === 'text') {
+        fileSizes.set(file.path, fileContent.length);
+        return;
+      }
 
           // Extract file name without extension for file-level tracking
           // Sanitize to remove hyphens/dots that break Merfolk node-ID syntax

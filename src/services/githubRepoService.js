@@ -14,6 +14,7 @@ import {
   getTreeSitterLanguage,
   detectRepoType,
   runRepositoryScan,
+  isTextAssetPath,
 } from '../shared/scanCore';
 // Merge utilities live in src/shared/merfolkMerge.js (a pure, dependency-free
 // module) so the backend scanner can produce identical diff-only rescan output.
@@ -291,7 +292,9 @@ export const fetchChangedFiles = async (owner, repoName, baseSha, headSha, _toke
 /**
  * Determine the file type from a file path based on extension
  * @param {string} filePath - File path
- * @returns {string|null} - 'file' for JS/TS, 'python' for .py, 'vue' for .vue, 'shader' for shader files, or null
+ * @returns {string|null} - 'file' for JS/TS, 'python' for .py, 'vue' for .vue, 'shader' for shader
+ *   files, 'text' for plain-text assets (styles/markup/data/docs — corpus-only,
+ *   no diagram nodes), or null
  */
 const getFileTypeFromPath = (filePath) => {
   const name = filePath.split('/').pop();
@@ -302,6 +305,7 @@ const getFileTypeFromPath = (filePath) => {
   if (/\.(glsl|wgsl|hlsl|vert|frag|comp)$/.test(name)) return 'shader';
   const tsLang = getTreeSitterLanguage(name);
   if (tsLang) return tsLang;
+  if (isTextAssetPath(name)) return 'text';
   return null;
 };
 

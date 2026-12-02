@@ -181,8 +181,15 @@ function loadWindowLlm(windowId) {
     return { providerId: s.providerId, apiKey: s.apiKey, selectedModel: s.selectedModel, reasoningEffort: s.reasoningEffort || 'low' };
   }
   let persisted = { providerId: null, apiKey: null, selectedModel: null, reasoningEffort: null };
+  // When this window has its own persisted API key entry, it is the key of
+  // record — an encrypted entry cannot be decrypted synchronously here (the
+  // async hydration effect fills it in), and falling back to the global key
+  // would silently authenticate this window's provider with the wrong key.
+  let hasOwnKey = false;
   try {
-    const rawApiKey = JSON.parse(localStorage.getItem(`llm:window:${windowId}:apiKey`) || 'null');
+    const rawApiKeyItem = localStorage.getItem(`llm:window:${windowId}:apiKey`);
+    hasOwnKey = rawApiKeyItem != null && rawApiKeyItem !== 'null';
+    const rawApiKey = JSON.parse(rawApiKeyItem || 'null');
     persisted = {
       providerId: JSON.parse(localStorage.getItem(`llm:window:${windowId}:providerId`) || 'null'),
       apiKey: isEncryptedSecret(rawApiKey) ? null : rawApiKey,
@@ -192,7 +199,7 @@ function loadWindowLlm(windowId) {
   } catch { /* ignore */ }
   return {
     providerId: persisted.providerId || s.providerId || null,
-    apiKey: persisted.apiKey || s.apiKey || null,
+    apiKey: hasOwnKey ? (persisted.apiKey || null) : (s.apiKey || null),
     selectedModel: persisted.selectedModel || s.selectedModel || null,
     reasoningEffort: persisted.reasoningEffort || s.reasoningEffort || 'low',
   };
@@ -489,10 +496,13 @@ const SpaceChat = ({ spaceId, user, isOpen, onClose, onCreateObject, onDiagramGe
   useEffect(() => {
     if (isPrimary || isGroupOnly) return;
     let cancelled = false;
+    // The persisted per-window key is this window's key of record: apply it
+    // even when the global-key fallback already filled the slot (which is the
+    // wrong key whenever this window uses a different provider/account).
     readStoredSecret(`llm:window:${windowId}:apiKey`)
       .then((key) => {
         if (cancelled || key == null || key === '') return;
-        setWindowLlm((prev) => (prev.apiKey ? prev : { ...prev, apiKey: key }));
+        setWindowLlm((prev) => (prev.apiKey === key ? prev : { ...prev, apiKey: key }));
       })
       .catch(() => { /* ignore */ });
     return () => { cancelled = true; };

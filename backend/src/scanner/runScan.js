@@ -21,7 +21,10 @@ import { runTypeScriptAnalysis } from './tsAnalyzer.js';
 const clamp = (pct) => Math.max(0, Math.min(100, Math.round(pct)));
 
 const SOURCE_KINDS = new Set(['added', 'modified', 'renamed', 'changed']);
-const SCANNABLE_TYPES = new Set(['file', 'python', 'vue', 'shader']);
+// 'text' (styles/markup/data/docs) is included so changed text assets are
+// re-fetched on rescan and their corpus copies stay current — processSingleFile
+// skips diagram extraction for them.
+const SCANNABLE_TYPES = new Set(['file', 'python', 'vue', 'shader', 'text']);
 
 /**
  * Categorize a Compare-API diff entry into a scannable source file (or null).

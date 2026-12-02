@@ -8,7 +8,7 @@
  * scan core receives identical inputs on both paths.
  */
 
-import { getTreeSitterLanguage } from '../../../src/shared/scanCore.js';
+import { getTreeSitterLanguage, isTextAssetPath } from '../../../src/shared/scanCore.js';
 import { sleep } from './util.js';
 
 const GITHUB_API_BASE = 'https://api.github.com';
@@ -23,6 +23,9 @@ const classifyFileType = (filePath) => {
   if (/\.(glsl|wgsl|hlsl|vert|frag|comp)$/.test(name)) return 'shader';
   const tsLang = getTreeSitterLanguage(name);
   if (tsLang) return tsLang;
+  // Corpus-only text assets (styles/markup/data/docs) — fetched into
+  // repoFileContents, skipped by diagram extraction (scanCore type 'text').
+  if (isTextAssetPath(name)) return 'text';
   return null;
 };
 export { classifyFileType };

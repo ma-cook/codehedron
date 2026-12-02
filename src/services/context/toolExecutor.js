@@ -124,6 +124,17 @@ function fetchFailureMessage(path, reason) {
   return null;
 }
 
+// A file can exist in the repository tree yet be absent from every content
+// source: text assets (stylesheets, markup, data, docs) were excluded from
+// the corpus until the scan classifiers learned them, so spaces scanned
+// before that hold trees advertising files no read can serve. Say so
+// instead of a bare "File not found" — the model otherwise burns rounds
+// re-trying paths that list_files itself listed.
+function notIndexedMessage(path, fileTree) {
+  if (!fileTree || !fileTree.includes(path)) return null;
+  return `${path} exists in the repository tree but is not in the content index — it was not fetched when this space was scanned (text assets such as stylesheets, markup and data files are indexed at scan time). Ask the user to rescan the repository to index it, or locate what you need in the files that ARE indexed.`;
+}
+
 // Resolve the Git ref to pin every GitHub fetch to. Callers thread the space's
 // scanned commit SHA through githubContext.commitSha so reads/edit/write and the
 // pre-run refresh all re-anchor to the SAME commit the search index was built
@@ -1312,6 +1323,8 @@ export async function executeTool(name, args, githubContext, fileTree = [], { ru
       if (!content) {
         const failure = fetchFailureMessage(path, fetchReason);
         if (failure) return { success: false, content: failure };
+        const notIndexed = notIndexedMessage(path, effectiveFileTree);
+        if (notIndexed) return { success: false, content: notIndexed };
         return { success: false, content: `File not found: ${path}` };
       }
 
@@ -1360,6 +1373,8 @@ export async function executeTool(name, args, githubContext, fileTree = [], { ru
       if (!fullContent) {
         const failure = fetchFailureMessage(path, fetchReason);
         if (failure) return { success: false, content: failure };
+        const notIndexed = notIndexedMessage(path, effectiveFileTree);
+        if (notIndexed) return { success: false, content: notIndexed };
         return { success: false, content: `File not found: ${path}` };
       }
       recordFileRead();
@@ -1483,6 +1498,8 @@ export async function executeTool(name, args, githubContext, fileTree = [], { ru
       if (!fullContent) {
         const failure = fetchFailureMessage(path, fetchReason);
         if (failure) return { success: false, content: failure };
+        const notIndexed = notIndexedMessage(path, effectiveFileTree);
+        if (notIndexed) return { success: false, content: notIndexed };
         return { success: false, content: `File not found: ${path}` };
       }
 
@@ -1650,9 +1667,17 @@ export async function executeTool(name, args, githubContext, fileTree = [], { ru
         const fuzzyMatches = effectiveFileTree
           .filter(f => normalize(f).includes(pattern.slice(0, 4)))
           .slice(0, 10);
-        const hint = fuzzyMatches.length > 0
+        let hint = fuzzyMatches.length > 0
           ? `No exact matches for "${args.pattern}". Closest files: ${fuzzyMatches.join(', ')}`
           : `No matching files found. Try different search terms or use list_files("path") to browse directories.`;
+        // Spaces scanned before text assets (stylesheets, markup, data, docs)
+        // were indexed advertise CSS files that no read can serve — flag that
+        // state instead of letting the model hunt for unopenable styles.
+        const unindexedStyles = effectiveFileTree
+          .filter(f => /\.(css|scss|sass|less)$/i.test(f) && !repoFileContentFor(f) && !store.getEntry(`repo:${f}`));
+        if (unindexedStyles.length > 0) {
+          hint += ` NOTE: ${unindexedStyles.length} stylesheet file(s) exist in the tree but are not in the content index (e.g. ${unindexedStyles.slice(0, 3).join(', ')}) — ask the user to rescan the repository to index text assets.`;
+        }
         return { success: true, content: hint };
       }
 
