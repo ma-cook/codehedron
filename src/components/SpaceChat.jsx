@@ -1188,8 +1188,16 @@ const SpaceChat = ({ spaceId, user, isOpen, onClose, onCreateObject, onDiagramGe
       // during this run. Copy at read time - the orchestrator clears the map
       // at the start of the next run.
       const editedSnapshots = new Map(getEditedFileSnapshots());
-
-      if (mergedBlocks.length > 0 && effRepo && effBranch) {
+      // Recording changes must not require a repo connection: the edit/write
+      // tools already applied the work against the content store, so dropping
+      // it here (the old `effRepo && effBranch` gate) silently discarded a
+      // finished run in spaces whose repo selection was lost — the chat showed
+      // raw code blocks while the pending-changes panel stayed empty. Baselines
+      // come from the repoFileContents cache when GitHub is unreachable, and
+      // the push button already reports "GitHub not connected" honestly.
+      const repoConnected = !!(effRepo && effBranch);
+      console.log(`[CodeSend] Apply pass: ${mergedBlocks.length} block(s); repo connection: ${repoSource}`);
+      if (mergedBlocks.length > 0) {
         // The code-gen prompt requires SEARCH/REPLACE markers for existing
         // files. Apply them against the current file content here so the
         // pending-change diff shows the real edit (imports preserved) instead
@@ -1199,6 +1207,7 @@ const SpaceChat = ({ spaceId, user, isOpen, onClose, onCreateObject, onDiagramGe
         const repoFileTree = repoContext?.fileTree || [];
         const appliedBlocks = [];
         const fetchRepoFile = async (filePath, ref) => {
+          if (!effRepo) return null;
           const owner = effRepo.owner?.login || effRepo.owner;
           if (!owner) return null;
           try {
@@ -1402,7 +1411,10 @@ const SpaceChat = ({ spaceId, user, isOpen, onClose, onCreateObject, onDiagramGe
 
         const modifiedCount = newChanges.filter(c => c.action === 'modify').length;
         const createdCount = newChanges.filter(c => c.action === 'create').length;
-        const summary = `Generated ${mergedBlocks.length} file(s). ${modifiedCount} modified, ${createdCount} created. Review in the sidebar panel.`;
+        let summary = `Generated ${mergedBlocks.length} file(s). ${modifiedCount} modified, ${createdCount} created. Review in the sidebar panel.`;
+        if (!repoConnected) {
+          summary += ' No repository is connected — changes were recorded against the cached snapshot. Reconnect the repo in the top bar to push them.';
+        }
 
         // PRESERVE the model's output. The streamed assistant message used to be
         // dropped here and replaced by only the one-line summary, so the user's
