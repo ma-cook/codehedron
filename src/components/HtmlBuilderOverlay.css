@@ -1,0 +1,367 @@
+/* ---------------------------------------------------------------------------
+ * HtmlBuilderOverlay — styles for the plane HTML builder overlay.
+ *
+ * Scope: the builder chrome only (backdrop, toolbar, effects panel, stage,
+ * code view). The fx-* effect classes applied to canvas elements are owned by
+ * FX_EFFECT_STYLES (htmlMarkupService) and injected into <head> while the
+ * builder is open, so preview and exported documents share one definition.
+ * ------------------------------------------------------------------------ */
+
+.hbo-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 1200;
+  background: rgba(8, 10, 16, 0.82);
+  backdrop-filter: blur(4px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.hbo-window {
+  width: min(96vw, 1280px);
+  height: min(94vh, 860px);
+  background: #12151d;
+  color: #e6e9f0;
+  border: 1px solid #2a2f3d;
+  border-radius: 12px;
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.55);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+/* --- top bar -------------------------------------------------------------- */
+
+.hbo-topbar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 14px;
+  border-bottom: 1px solid #2a2f3d;
+  background: #171b26;
+}
+
+.hbo-title {
+  font-weight: 700;
+  font-size: 14px;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+}
+
+.hbo-header-label {
+  margin-left: auto;
+  font-size: 12px;
+  color: #9aa3b5;
+  white-space: nowrap;
+}
+
+.hbo-header-input {
+  width: 220px;
+  padding: 6px 10px;
+  font-size: 13px;
+  color: #e6e9f0;
+  background: #0d1017;
+  border: 1px solid #2a2f3d;
+  border-radius: 6px;
+}
+
+.hbo-header-input:focus {
+  outline: none;
+  border-color: #4c7dff;
+}
+
+.hbo-done-btn {
+  padding: 6px 14px;
+  font-size: 13px;
+  font-weight: 600;
+  color: #0d1017;
+  background: #4c7dff;
+  border: 0;
+  border-radius: 6px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.hbo-done-btn:hover {
+  background: #6691ff;
+}
+
+/* --- usage hint ------------------------------------------------------------ */
+
+.hbo-hint {
+  padding: 6px 14px;
+  font-size: 12px;
+  color: #8fa0bf;
+  background: #10131b;
+  border-bottom: 1px solid #222735;
+}
+
+/* --- toolbar ---------------------------------------------------------------- */
+
+.hbo-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 8px 14px;
+  border-bottom: 1px solid #2a2f3d;
+  background: #171b26;
+}
+
+.hbo-tool-group {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.hbo-tool-btn {
+  min-width: 32px;
+  height: 30px;
+  padding: 0 8px;
+  font-size: 14px;
+  color: #cdd4e4;
+  background: #0d1017;
+  border: 1px solid #2a2f3d;
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+.hbo-tool-btn:hover {
+  border-color: #3b4358;
+}
+
+.hbo-tool-btn.active {
+  color: #fff;
+  background: #2b3b66;
+  border-color: #4c7dff;
+}
+
+.hbo-tool-btn:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.hbo-font-select {
+  height: 30px;
+  max-width: 170px;
+  font-size: 13px;
+  color: #e6e9f0;
+  background: #0d1017;
+  border: 1px solid #2a2f3d;
+  border-radius: 6px;
+}
+
+.hbo-colors {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.hbo-color-swatch {
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 2px solid #2a2f3d;
+  border-radius: 50%;
+  cursor: pointer;
+}
+
+.hbo-color-swatch.active {
+  border-color: #fff;
+}
+
+.hbo-color-custom {
+  width: 26px;
+  height: 24px;
+  padding: 0;
+  background: none;
+  border: 1px solid #2a2f3d;
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+/* --- effects panel (stage 2) ------------------------------------------------ */
+
+.hbo-fx-panel {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  flex-wrap: wrap;
+  padding: 6px 14px;
+  font-size: 12px;
+  background: #141926;
+  border-bottom: 1px solid #2a2f3d;
+}
+
+.hbo-fx-title {
+  font-weight: 700;
+  color: #b9c6e4;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  font-size: 11px;
+}
+
+.hbo-fx-field {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: #9aa3b5;
+}
+
+.hbo-fx-field select {
+  height: 26px;
+  font-size: 12px;
+  color: #e6e9f0;
+  background: #0d1017;
+  border: 1px solid #2a2f3d;
+  border-radius: 6px;
+}
+
+.hbo-fx-clear {
+  margin-left: auto;
+  height: 26px;
+  padding: 0 10px;
+  font-size: 12px;
+  color: #ffb4b4;
+  background: #241318;
+  border: 1px solid #5b2733;
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+.hbo-fx-clear:hover {
+  border-color: #a0404f;
+}
+
+/* --- stage / canvas --------------------------------------------------------- */
+
+.hbo-stage {
+  position: relative;
+  flex: 1;
+  display: flex;
+  min-height: 0;
+}
+
+.hbo-stage--split {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(280px, 380px);
+}
+
+.hbo-stage-wrap {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  padding: 14px;
+}
+
+.hbo-canvas-outer {
+  position: relative;
+  flex: none;
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.45);
+}
+
+.hbo-canvas {
+  position: relative;
+  background: #fff;
+  transform-origin: top left;
+  overflow: hidden;
+}
+
+/* Click-to-place / drag-draw affordance while a place tool is active. */
+.hbo-canvas--place {
+  cursor: crosshair;
+}
+
+.hbo-el {
+  user-select: none;
+}
+
+.hbo-el--selected {
+  outline: 2px solid #4c7dff;
+  outline-offset: 2px;
+}
+
+.hbo-resize-handle {
+  position: absolute;
+  right: -6px;
+  bottom: -6px;
+  width: 14px;
+  height: 14px;
+  background: #4c7dff;
+  border: 2px solid #fff;
+  border-radius: 50%;
+  cursor: nwse-resize;
+}
+
+.hbo-resize-handle--x {
+  cursor: ew-resize;
+}
+
+.hbo-el-editor {
+  position: absolute;
+  inset: 0;
+  background: rgba(255, 255, 255, 0.92);
+  border: 1px dashed #4c7dff;
+  box-sizing: border-box;
+  resize: none;
+  user-select: text;
+}
+
+/* --- code view --------------------------------------------------------------- */
+
+.hbo-code-panel {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  border-left: 1px solid #2a2f3d;
+  background: #0d1017;
+}
+
+.hbo-code-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 8px 12px;
+  font-size: 12px;
+  font-weight: 700;
+  color: #b9c6e4;
+  border-bottom: 1px solid #2a2f3d;
+}
+
+.hbo-code-head-actions {
+  display: flex;
+  gap: 6px;
+}
+
+.hbo-mini-btn {
+  padding: 4px 10px;
+  font-size: 12px;
+  color: #cdd4e4;
+  background: #171b26;
+  border: 1px solid #2a2f3d;
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+.hbo-mini-btn:hover {
+  border-color: #4c7dff;
+  color: #fff;
+}
+
+.hbo-code-textarea {
+  flex: 1;
+  min-height: 0;
+  padding: 10px;
+  font-family: 'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace;
+  font-size: 12px;
+  line-height: 1.5;
+  color: #d7e2ff;
+  background: #0d1017;
+  border: 0;
+  resize: none;
+  outline: none;
+}

@@ -23,6 +23,13 @@
 //   container: { id, type:'container', x, y, width, height,       color } (alias of section)
 //   text:    { id, type:'text',    x, y, width, text,             color, fontSize, align } (alias of paragraph)
 //
+// Every element may also carry an optional `fx` effect record:
+//   fx: { glow, textGlow, filter, animation } — preset values from
+//   FX_GLOW_PRESETS / FX_TEXT_GLOW_PRESETS / FX_FILTER_PRESETS /
+//   FX_ANIMATION_PRESETS (or legacy booleans for glow/textGlow). Presets are
+//   rendered as `fx-*` classes (elementFxClassNames) styled by
+//   FX_EFFECT_STYLES and parsed back by fxFromClassName.
+//
 // The inverse parser (`htmlToElements`) understands exactly the markup this
 // module emits — including the `data-el-id` identity attributes — so a saved
 // page round-trips through storage without losing element identity.
@@ -106,6 +113,119 @@ function safeImageSrc(src) {
 }
 
 // ---------------------------------------------------------------------------
+// Effect (fx-*) presets and class helpers
+// ---------------------------------------------------------------------------
+
+// Presets offered by the overlay's effects panel. Values are stored on the
+// element's `fx` record; the classes below render them (see FX_EFFECT_STYLES).
+export const FX_GLOW_PRESETS = [
+  { value: '', label: 'None' },
+  { value: 'soft', label: 'Soft' },
+  { value: 'medium', label: 'Glow' },
+  { value: 'strong', label: 'Strong' },
+  { value: 'outline', label: 'Outline' },
+];
+
+export const FX_TEXT_GLOW_PRESETS = [
+  { value: '', label: 'None' },
+  { value: 'soft', label: 'Soft' },
+  { value: 'strong', label: 'Strong' },
+];
+
+export const FX_FILTER_PRESETS = [
+  { value: '', label: 'None' },
+  { value: 'grayscale', label: 'Grayscale' },
+  { value: 'sepia', label: 'Sepia' },
+  { value: 'invert', label: 'Invert' },
+  { value: 'blur', label: 'Blur' },
+  { value: 'brightness', label: 'Brighten' },
+  { value: 'contrast', label: 'Contrast' },
+  { value: 'saturate', label: 'Saturate' },
+];
+
+export const FX_ANIMATION_PRESETS = [
+  { value: '', label: 'None' },
+  { value: 'float', label: 'Float' },
+  { value: 'shake', label: 'Shake' },
+  { value: 'pulse', label: 'Pulse' },
+  { value: 'shine', label: 'Shine sweep' },
+  { value: 'dash', label: 'Marching dash' },
+];
+
+// `fx-*` class for one stored preset value. Legacy booleans keep their
+// original classes via elementFxClassNames; unknown values yield ''.
+export function fxClassForPreset(kind, value) {
+  const v = typeof value === 'string' ? value.trim() : '';
+  if (!v) return '';
+  switch (kind) {
+    case 'glow':
+      return FX_GLOW_PRESETS.some((p) => p.value === v) ? `fx-glow-${v}` : '';
+    case 'textGlow':
+      return FX_TEXT_GLOW_PRESETS.some((p) => p.value === v) ? `fx-text-glow-${v}` : '';
+    case 'filter':
+      return FX_FILTER_PRESETS.some((p) => p.value === v) ? `fx-filter-${v}` : '';
+    default:
+      return '';
+  }
+}
+
+/**
+ * All `fx-*` classes for an element's `fx` record (space-joined), or '' when
+ * the element carries no recognized effects. Shared by the overlay preview and
+ * elementToHtmlMarkup so both render identical class lists.
+ */
+export function elementFxClassNames(el) {
+  const fx = el && typeof el === 'object' ? el.fx : null;
+  if (!fx || typeof fx !== 'object') return '';
+  const classes = [];
+  // Legacy shape: glow/filter as booleans keep their original classes.
+  if (fx.glow === true) classes.push('fx-glow');
+  else classes.push(fxClassForPreset('glow', fx.glow));
+  classes.push(fxClassForPreset('textGlow', fx.textGlow));
+  if (fx.filter === true) classes.push('fx-blur');
+  else classes.push(fxClassForPreset('filter', fx.filter));
+  if (typeof fx.animation === 'string' && fx.animation) {
+    if (FX_ANIMATION_PRESETS.some((p) => p.value === fx.animation)) {
+      classes.push(`fx-${fx.animation}`);
+    }
+  }
+  return classes.filter(Boolean).join(' ');
+}
+
+// Class-name patterns understood by the inverse parser (serializer output and
+// the original legacy classes).
+const FX_CLASS_PATTERNS = [
+  { re: /^fx-glow$/, apply: (fx) => { fx.glow = true; } },
+  { re: /^fx-glow-(soft|medium|strong|outline)$/, apply: (fx, m) => { fx.glow = m[1]; } },
+  { re: /^fx-text-glow-(soft|strong)$/, apply: (fx, m) => { fx.textGlow = m[1]; } },
+  { re: /^fx-blur$/, apply: (fx) => { fx.filter = 'blur'; } },
+  {
+    re: /^fx-filter-(grayscale|sepia|invert|blur|brightness|contrast|saturate)$/,
+    apply: (fx, m) => { fx.filter = m[1]; },
+  },
+  { re: /^fx-(float|shake|pulse|shine|dash)$/, apply: (fx, m) => { fx.animation = m[1]; } },
+];
+
+/**
+ * Parse `fx-*` class tokens (as emitted by elementFxClassNames) back into the
+ * `fx` record they came from. Returns {} when nothing matches.
+ */
+export function fxFromClassName(classAttr) {
+  const out = {};
+  const tokens = String(classAttr || '').split(/\s+/).filter(Boolean);
+  for (const token of tokens) {
+    for (const { re, apply } of FX_CLASS_PATTERNS) {
+      const m = re.exec(token);
+      if (m) {
+        apply(out, m);
+        break;
+      }
+    }
+  }
+  return out;
+}
+
+// ---------------------------------------------------------------------------
 // Element -> HTML markup
 // ---------------------------------------------------------------------------
 
@@ -131,6 +251,10 @@ export function elementToHtmlMarkup(el, options = {}) {
   const idAttr = includeElementId && safeElementId(el.id)
     ? ` data-el-id="${safeElementId(el.id)}"`
     : '';
+  // Effects travel as `fx-*` classes (see FX_EFFECT_STYLES) so exports and
+  // re-parsed pages keep their glow/filter/animation styling.
+  const fxClass = elementFxClassNames(el);
+  const fxAttr = fxClass ? ` class="${fxClass}"` : '';
 
   switch (el.type) {
     case 'section':
@@ -149,7 +273,7 @@ export function elementToHtmlMarkup(el, options = {}) {
       ];
       const color = typeof el.color === 'string' && el.color ? el.color : 'transparent';
       styles.push(`background:${color}`);
-      return `<section style="${styles.join('; ')}"${idAttr}></section>`;
+      return `<section style="${styles.join('; ')}"${idAttr}${fxAttr}></section>`;
     }
     case 'heading': {
       const text = el.text == null ? '' : String(el.text);
@@ -170,7 +294,7 @@ export function elementToHtmlMarkup(el, options = {}) {
       if (typeof el.fontFamily === 'string' && el.fontFamily.trim()) {
         styles.push(`font-family:${el.fontFamily.trim()}`);
       }
-      return `<${level} style="${styles.join('; ')}"${idAttr}>${escapeHtml(text)}</${level}>`;
+      return `<${level} style="${styles.join('; ')}"${idAttr}${fxAttr}>${escapeHtml(text)}</${level}>`;
     }
     case 'paragraph':
     case 'text': {
@@ -191,7 +315,7 @@ export function elementToHtmlMarkup(el, options = {}) {
       if (typeof el.fontFamily === 'string' && el.fontFamily.trim()) {
         styles.push(`font-family:${el.fontFamily.trim()}`);
       }
-      return `<p style="${styles.join('; ')}"${idAttr}>${escapeHtml(text)}</p>`;
+      return `<p style="${styles.join('; ')}"${idAttr}${fxAttr}>${escapeHtml(text)}</p>`;
     }
     case 'image': {
       const src = safeImageSrc(el.src);
@@ -207,7 +331,7 @@ export function elementToHtmlMarkup(el, options = {}) {
         'object-fit:cover',
       ];
       const alt = typeof el.alt === 'string' ? el.alt : '';
-      return `<img src="${escapeHtml(src)}" alt="${escapeHtml(alt)}" style="${styles.join('; ')}"${idAttr} />`;
+      return `<img src="${escapeHtml(src)}" alt="${escapeHtml(alt)}" style="${styles.join('; ')}"${idAttr}${fxAttr} />`;
     }
     case 'button': {
       const text = el.text == null ? '' : String(el.text);
@@ -227,9 +351,9 @@ export function elementToHtmlMarkup(el, options = {}) {
       ];
       const label = escapeHtml(text);
       if (/^https?:\/\//i.test(href)) {
-        return `<a href="${escapeHtml(href)}" style="${styles.join('; ')}; display:inline-block; text-decoration:none"${idAttr}>${label}</a>`;
+        return `<a href="${escapeHtml(href)}" style="${styles.join('; ')}; display:inline-block; text-decoration:none"${idAttr}${fxAttr}>${label}</a>`;
       }
-      return `<button type="button" style="${styles.join('; ')}"${idAttr}>${label}</button>`;
+      return `<button type="button" style="${styles.join('; ')}"${idAttr}${fxAttr}>${label}</button>`;
     }
     case 'divider': {
       const width = num(el.width);
@@ -243,7 +367,7 @@ export function elementToHtmlMarkup(el, options = {}) {
         'border-top:1px solid rgba(0,0,0,0.2)',
         'margin:0',
       ];
-      return `<hr style="${styles.join('; ')}"${idAttr} />`;
+      return `<hr style="${styles.join('; ')}"${idAttr}${fxAttr} />`;
     }
     default:
       return '';
@@ -334,15 +458,32 @@ ${body || ''}
 // ---------------------------------------------------------------------------
 
 /**
- * Canonical CSS for builder element effects (`glow`, `blur`, `shake`, `float`,
- * `pulse`). The overlay's effect controls toggle these classes via
- * `setElementStyle(id, {glow, filter, animation})` in the htmlBuilderStore;
- * keeping the definitions here means the live code view and the exported
- * document always agree on how an effect renders.
+ * Canonical CSS for builder element effects. The overlay's effects panel and
+ * `setElementStyle(id, { glow, textGlow, filter, animation })` in the
+ * htmlBuilderStore toggle these classes via `elementFxClassNames`; keeping the
+ * definitions here means the live code view, the overlay preview and the
+ * exported document always agree on how an effect renders.
+ *
+ * Glow presets use `currentColor`, so they follow each element's own color.
+ * Shine and dash are painted on ::after pseudo-elements (never inline styles)
+ * so they compose with any inline styling the serializer emits.
  */
 export const FX_EFFECT_STYLES = `/* Effect classes applied by the plane HTML builder */
 .fx-glow { box-shadow: 0 0 12px 2px currentColor; }
+.fx-glow-soft { box-shadow: 0 0 8px 1px currentColor; }
+.fx-glow-medium { box-shadow: 0 0 14px 3px currentColor; }
+.fx-glow-strong { box-shadow: 0 0 24px 6px currentColor; }
+.fx-glow-outline { box-shadow: 0 0 0 3px currentColor; }
+.fx-text-glow-soft { text-shadow: 0 0 6px currentColor; }
+.fx-text-glow-strong { text-shadow: 0 0 4px currentColor, 0 0 14px currentColor, 0 0 28px currentColor; }
 .fx-blur { filter: blur(2px); }
+.fx-filter-grayscale { filter: grayscale(1); }
+.fx-filter-sepia { filter: sepia(0.8); }
+.fx-filter-invert { filter: invert(1); }
+.fx-filter-blur { filter: blur(3px); }
+.fx-filter-brightness { filter: brightness(1.4); }
+.fx-filter-contrast { filter: contrast(1.6); }
+.fx-filter-saturate { filter: saturate(1.8); }
 @keyframes fx-float {
   0% { transform: translateY(0); }
   50% { transform: translateY(-8px); }
@@ -359,9 +500,55 @@ export const FX_EFFECT_STYLES = `/* Effect classes applied by the plane HTML bui
   50% { opacity: 0.6; }
   100% { opacity: 1; }
 }
+@keyframes fx-shine {
+  0% { transform: translateX(-120%) skewX(-18deg); }
+  60%, 100% { transform: translateX(260%) skewX(-18deg); }
+}
+@keyframes fx-dash {
+  to {
+    background-position:
+      24px 0,
+      -24px 100%,
+      0 -24px,
+      100% 24px;
+  }
+}
 .fx-float { animation: fx-float 3s ease-in-out infinite; }
 .fx-shake { animation: fx-shake 0.4s linear infinite; }
-.fx-pulse { animation: fx-pulse 2s ease-in-out infinite; }`;
+.fx-pulse { animation: fx-pulse 2s ease-in-out infinite; }
+.fx-shine {
+  position: absolute;
+  overflow: hidden;
+}
+.fx-shine::after {
+  content: '';
+  position: absolute;
+  top: -10%;
+  bottom: -10%;
+  left: 0;
+  width: 34%;
+  background: linear-gradient(100deg, transparent, rgba(255,255,255,0.55), transparent);
+  animation: fx-shine 2.6s ease-in-out infinite;
+  pointer-events: none;
+}
+.fx-dash {
+  position: absolute;
+}
+.fx-dash::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background-image:
+    linear-gradient(90deg, currentColor 50%, transparent 0),
+    linear-gradient(90deg, currentColor 50%, transparent 0),
+    linear-gradient(0deg, currentColor 50%, transparent 0),
+    linear-gradient(0deg, currentColor 50%, transparent 0);
+  background-size: 16px 2px, 16px 2px, 2px 16px, 2px 16px;
+  background-position: 0 0, 0 100%, 0 0, 100% 0;
+  background-repeat: repeat-x, repeat-x, repeat-y, repeat-y;
+  animation: fx-dash 0.8s linear infinite;
+}`;
 
 // ---------------------------------------------------------------------------
 // HTML -> elements (inverse parser)
@@ -481,6 +668,9 @@ export function htmlToElement(html) {
     x: pxNum(styles, 'left'),
     y: pxNum(styles, 'top'),
     width: pxNum(styles, 'width', 0) || undefined,
+    // Effects round-trip: `fx-*` classes recorded by the serializer are
+    // restored onto the element's `fx` record (no-op when absent).
+    ...fxFromClassName(attrs.class),
   };
 
   switch (tag.tag) {

@@ -30,6 +30,14 @@ import useHtmlBuilderStore, {
   HTML_BUILDER_PRESET_COLORS,
 } from '../stores/htmlBuilderStore';
 import useDialogStore, { promptDialog, notify } from '../stores/dialogStore';
+import {
+  FX_ANIMATION_PRESETS,
+  FX_EFFECT_STYLES,
+  FX_FILTER_PRESETS,
+  FX_GLOW_PRESETS,
+  FX_TEXT_GLOW_PRESETS,
+  elementFxClassNames,
+} from '../services/htmlMarkupService';
 import './HtmlBuilderOverlay.css';
 
 // Toolbar metadata for the store's tool ids (see HTML_BUILDER_TOOLS).
@@ -47,19 +55,6 @@ const PLACE_TOOLS = new Set(['heading', 'paragraph', 'image', 'button']);
 const DRAW_TOOLS = new Set(['section', 'divider']);
 // Types whose text can be edited in place (double-click).
 const TEXT_EDITABLE_TYPES = new Set(['heading', 'paragraph', 'button']);
-
-// fx-* class names mirror FX_EFFECT_STYLES (htmlMarkupService) so the preview
-// renders the same effect classes the exported document carries.
-function fxClassNames(el) {
-  const fx = el && el.fx ? el.fx : {};
-  return [
-    fx.glow ? 'fx-glow' : '',
-    fx.filter ? `fx-${fx.filter}` : '',
-    fx.animation ? `fx-${fx.animation}` : '',
-  ]
-    .filter(Boolean)
-    .join(' ');
-}
 
 // Inline style for a builder element on the preview canvas. Mirrors the
 // inline styles elementToHtmlMarkup emits so preview ≈ exported page.
@@ -206,6 +201,20 @@ const HtmlBuilderOverlay = () => {
     const s = useHtmlBuilderStore.getState();
     s.setTool('select');
     s.cancelDraft();
+  }, [open]);
+
+  // Inject the canonical effect CSS (FX_EFFECT_STYLES) while the builder is
+  // open so the live preview renders the same fx-* classes the exported
+  // document carries (buildHtmlDocument embeds them in the document head).
+  useEffect(() => {
+    if (!open) return undefined;
+    const style = document.createElement('style');
+    style.id = 'hbo-fx-styles';
+    style.textContent = FX_EFFECT_STYLES;
+    document.head.appendChild(style);
+    return () => {
+      style.remove();
+    };
   }, [open]);
 
   // --- coordinate helpers --------------------------------------------------
@@ -504,6 +513,28 @@ const HtmlBuilderOverlay = () => {
     []
   );
 
+  // The element the effects panel edits (select tool selection).
+  const selectedEl = useMemo(
+    () =>
+      selectedElementId
+        ? elements.find((el) => el.id === selectedElementId) || null
+        : null,
+    [elements, selectedElementId]
+  );
+
+  // --- effects panel handlers ------------------------------------------------
+  const setElementFx = useCallback((key, value) => {
+    const id = useHtmlBuilderStore.getState().selectedElementId;
+    if (!id) return;
+    useHtmlBuilderStore.getState().setElementStyle(id, { [key]: value });
+  }, []);
+
+  const clearElementFx = useCallback(() => {
+    const id = useHtmlBuilderStore.getState().selectedElementId;
+    if (!id) return;
+    useHtmlBuilderStore.getState().updateElement(id, { fx: {} });
+  }, []);
+
   const renderElementBody = (el) => {
     if (el.type === 'image') {
       return <img src={el.src} alt={el.alt || ''} draggable={false} />;
@@ -524,7 +555,7 @@ const HtmlBuilderOverlay = () => {
           'hbo-el',
           `hbo-el--${el.type}`,
           selected ? 'hbo-el--selected' : '',
-          fxClassNames(el),
+          elementFxClassNames(el),
         ]
           .filter(Boolean)
           .join(' ')}
@@ -698,6 +729,90 @@ const HtmlBuilderOverlay = () => {
             </button>
           </div>
         </div>
+
+        {/* Effects panel: presets for the selected element (stage 2). Hidden
+            with nothing selected — the canvas hint tells the user to select. */}
+        {selectedEl && (
+          <div className="hbo-fx-panel">
+            <span className="hbo-fx-title">Effects</span>
+            <label className="hbo-fx-field">
+              <span>Glow</span>
+              <select
+                value={typeof selectedEl.fx?.glow === 'string' ? selectedEl.fx.glow : ''}
+                onChange={(e) => setElementFx('glow', e.target.value)}
+                title="Box shadow glow (uses the element color)"
+              >
+                {FX_GLOW_PRESETS.map((p) => (
+                  <option key={p.value} value={p.value}>
+                    {p.label}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="hbo-fx-field">
+              <span>Text glow</span>
+              <select
+                value={
+                  typeof selectedEl.fx?.textGlow === 'string'
+                    ? selectedEl.fx.textGlow
+                    : ''
+                }
+                onChange={(e) => setElementFx('textGlow', e.target.value)}
+                title="Text shadow glow (text elements)"
+              >
+                {FX_TEXT_GLOW_PRESETS.map((p) => (
+                  <option key={p.value} value={p.value}>
+                    {p.label}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="hbo-fx-field">
+              <span>Filter</span>
+              <select
+                value={
+                  typeof selectedEl.fx?.filter === 'string'
+                    ? selectedEl.fx.filter
+                    : ''
+                }
+                onChange={(e) => setElementFx('filter', e.target.value)}
+                title="CSS filter preset"
+              >
+                {FX_FILTER_PRESETS.map((p) => (
+                  <option key={p.value} value={p.value}>
+                    {p.label}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="hbo-fx-field">
+              <span>Animate</span>
+              <select
+                value={
+                  typeof selectedEl.fx?.animation === 'string'
+                    ? selectedEl.fx.animation
+                    : ''
+                }
+                onChange={(e) => setElementFx('animation', e.target.value)}
+                title="Animation preset (shine sweep / marching dash paint ::after overlays)"
+              >
+                {FX_ANIMATION_PRESETS.map((p) => (
+                  <option key={p.value} value={p.value}>
+                    {p.label}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <button
+              type="button"
+              className="hbo-fx-clear"
+              onClick={clearElementFx}
+              title="Remove all effects from the selected element"
+            >
+              Clear all
+            </button>
+          </div>
+        )}
 
         {/* Stage: canvas (+ code view side panel) */}
         <div
