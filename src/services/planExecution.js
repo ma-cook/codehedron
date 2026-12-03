@@ -8,6 +8,10 @@ const PLAN_RUN_PATTERNS = [
 
 const QUESTION_PREFIX = /^\s*(?:what|which|who|where|when|why|how|show|list|tell|explain|describe|summarize)\b/i;
 
+export function isQuestionPrompt(text) {
+  return QUESTION_PREFIX.test(String(text || ''));
+}
+
 export function isPlanRunRequest(text) {
   if (!text || QUESTION_PREFIX.test(text)) return false;
   return PLAN_RUN_PATTERNS.some((pattern) => pattern.test(text));
@@ -99,5 +103,29 @@ export function buildOrchestratedPlanRunPrompt(plan, task) {
     '- Do not create a branch, commit, push, or open a pull request. The runner handles delivery.',
     '- Do not output SEARCH/REPLACE markers in the final file content.',
     '- Do not end the run until every file of the task is written and a final summary is given.',
+  ].join('\n');
+}
+
+/**
+ * Direct code-mode sends get the same per-turn discipline the plan-task
+ * pipeline sends with every task (buildOrchestratedPlanRunPrompt). Measured:
+ * without it, a compound free-form prompt invites the model to plan the whole
+ * implementation in a single deliberation — GLM 5.3 at reasoning=max burned a
+ * ~17k-token thinking round, then stalled in reasoning-only turns until the
+ * harness's budget guard killed the run with zero edits. With the scoped
+ * per-turn instruction, plan-task runs of the same shape complete normally
+ * (even at larger contexts), so direct prompts are wrapped the same way.
+ * Question-shaped prompts are exempt — they are answers, not work orders.
+ */
+export function buildDirectCodePrompt(userText) {
+  return [
+    String(userText || '').trim(),
+    '',
+    'Instructions:',
+    '- Work incrementally: implement ONE file (or one coherent change) per turn - as soon as its design is settled, call write/edit for it, then move on to the next change in the following turn. Keep each turn\'s internal reasoning scoped to the change you are currently working on; do not plan the entire implementation in a single turn.',
+    '- Read the relevant files before editing. Use the edit tool with exact current text.',
+    '- Do not create a branch, commit, push, or open a pull request. The pending-changes panel handles delivery.',
+    '- Do not output SEARCH/REPLACE markers in the final file content.',
+    '- When the task is fully implemented, give a final summary of the changes made.',
   ].join('\n');
 }

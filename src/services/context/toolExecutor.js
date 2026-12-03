@@ -74,6 +74,26 @@ function refuseWholeFileEdit(content, cleanedOldString, filePath) {
 
 const normalizePath = (p) => (p || '').replace(/^\.\//, '').replace(/\\/g, '/');
 
+// Models occasionally HTML-escape tool-call arguments (measured: a
+// search_code pattern "AI &amp;" missing the literal "Chat & AI" button label
+// it was looking for, sending exploration down a long detour). Unescape the
+// common entities before the pattern meets the corpus text. &amp; is
+// replaced last so a double-encoded "&amp;lt;" decodes to "&lt;", not "<".
+const HTML_ENTITY_REPLACEMENTS = [
+  [/&lt;/g, '<'],
+  [/&gt;/g, '>'],
+  [/&quot;/g, '"'],
+  [/&#0?39;/g, "'"],
+  [/&apos;/g, "'"],
+  [/&#x2F;/gi, '/'],
+  [/&amp;/g, '&'],
+];
+function unescapeHtmlEntities(value) {
+  let out = String(value ?? '');
+  for (const [re, replacement] of HTML_ENTITY_REPLACEMENTS) out = out.replace(re, replacement);
+  return out;
+}
+
 // SVG documents are read/edited as their `<svg>…</svg>` body: storage uploads
 // may wrap the document in an XML prolog or trailing newline, and the code
 // workspace applies the same extraction, so oldStrings line up on both sides.
@@ -1544,7 +1564,7 @@ export async function executeTool(name, args, githubContext, fileTree = [], { ru
       // searches for snake_case / kebab-case identifiers or filenames with an
       // extension failed to match text that clearly contained them.
       const normalize = (s) => (s || '').toLowerCase().replace(/[-_.]/g, '');
-      const rawPattern = (args.pattern || '');
+      const rawPattern = unescapeHtmlEntities(args.pattern || '');
       const pattern = normalize(rawPattern);
       if (!pattern) return { success: false, content: 'search_code requires a "pattern" parameter' };
       // Fall back to the pattern without a trailing extension ("SpaceChat.jsx"
@@ -1614,7 +1634,7 @@ export async function executeTool(name, args, githubContext, fileTree = [], { ru
       //    first. Runs in the content-store worker so a large repo can't
       //    freeze the UI while searching; falls back to an in-memory main-thread
       //    scan only if the worker is unavailable.
-      const workerHits = await searchInWorker(args.pattern, codeStoreState);
+      const workerHits = await searchInWorker(rawPattern, codeStoreState);
       if (workerHits) {
         for (const hit of workerHits.slice(0, 8)) {
           if (results.length >= MAX_RESULTS) break;
@@ -1687,7 +1707,7 @@ export async function executeTool(name, args, githubContext, fileTree = [], { ru
     }
 
     case 'grep': {
-      const patternSrc = args.pattern || '';
+      const patternSrc = unescapeHtmlEntities(args.pattern || '');
       if (!patternSrc) return { success: false, content: 'grep requires a "pattern" parameter' };
       let re;
       try {

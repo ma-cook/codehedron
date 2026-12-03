@@ -44,7 +44,7 @@ import { uploadMarkdownToStorage } from '../services/storageService';
 import { saveDiagramDigest } from '../services/graphPersistence';
 import { createTicket, updateTicket, emitTicketCreated, emitTicketUpdated } from '../services/workflowService';
 import { buildWorkflowContext } from '../services/workflowCoordination';
-import { resolvePlanRunRequest } from '../services/planExecution';
+import { resolvePlanRunRequest, buildDirectCodePrompt, isQuestionPrompt } from '../services/planExecution';
 import { registerPlanWorker, unregisterPlanWorker } from '../services/planWorkerRegistry';
 import usePlanStore from '../stores/planStore';
 import {
@@ -934,7 +934,17 @@ const SpaceChat = ({ spaceId, user, isOpen, onClose, onCreateObject, onDiagramGe
       setLlmError(planRun.error);
       return { ok: false, error: planRun.error };
     }
-    const userRequest = options.prompt || planRun?.prompt || text;
+    // Direct code-mode sends (no plan task, no plan-run phrasing) get the same
+    // per-turn discipline the plan pipeline sends with every task: incremental
+    // single-change turns with scoped reasoning. Without it a compound prompt
+    // invites planning the whole implementation in one giant deliberation,
+    // which stalls reasoning-heavy models until the budget guard kills the
+    // run. Question-shaped prompts stay as-is — they are answers, not work
+    // orders.
+    const isDirectSend = !options.planTask && !planRun;
+    const userRequest = options.prompt
+      || planRun?.prompt
+      || (isDirectSend && !isQuestionPrompt(text) ? buildDirectCodePrompt(text) : text);
 
     setLlmError(null);
     if (options.clearInput !== false) setInput('');
