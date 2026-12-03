@@ -146,6 +146,9 @@ const HtmlBuilderOverlay = () => {
   const [headerText, setHeaderText] = useState('');
   // Code view buffer; synced from getHtml() when not being edited.
   const [codeText, setCodeText] = useState('');
+  // Transient "Copied ✓" feedback for the code view copy button.
+  const [copied, setCopied] = useState(false);
+  const copiedTimerRef = useRef(null);
   // In-place text edit (double-click on heading/paragraph/button). Refs mirror
   // the state so blur/Enter commit the latest id/text without side effects
   // inside state updaters (StrictMode double-invokes updaters), and the id-ref
@@ -388,6 +391,55 @@ const HtmlBuilderOverlay = () => {
     lastAppliedHtmlRef.current = html;
   }, [codeViewOpen, elements, canvasSize]);
 
+  // Copy the committed document (store.getHtml(), not the possibly-edited
+  // buffer) to the clipboard. Uses the async Clipboard API when available and
+  // falls back to a temporary textarea + execCommand elsewhere (non-secure
+  // contexts). Success feedback is the button label; failure raises a toast.
+  const copyCodeToClipboard = useCallback(async () => {
+    const html = useHtmlBuilderStore.getState().getHtml();
+    let ok = false;
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      try {
+        await navigator.clipboard.writeText(html);
+        ok = true;
+      } catch {
+        ok = false; // fall through to the execCommand fallback
+      }
+    }
+    if (!ok) {
+      const ta = document.createElement('textarea');
+      ta.value = html;
+      ta.setAttribute('readonly', '');
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      try {
+        ok = document.execCommand('copy');
+      } catch {
+        ok = false;
+      }
+      document.body.removeChild(ta);
+    }
+    if (ok) {
+      setCopied(true);
+      if (copiedTimerRef.current) window.clearTimeout(copiedTimerRef.current);
+      copiedTimerRef.current = window.setTimeout(() => setCopied(false), 1600);
+    } else {
+      notify('Copy failed — select the code and copy it manually', {
+        type: 'error',
+      });
+    }
+  }, []);
+
+  // Clear the pending "Copied ✓" timer on unmount.
+  useEffect(
+    () => () => {
+      if (copiedTimerRef.current) window.clearTimeout(copiedTimerRef.current);
+    },
+    []
+  );
+
   // --- exit gate -------------------------------------------------------------
   // Closing requires a page header: when it is empty, ask via
   // dialogStore.requestPrompt; cancelling keeps the builder open.
@@ -557,6 +609,14 @@ const HtmlBuilderOverlay = () => {
           </button>
         </div>
 
+        {/* LLM usage hint: the page header doubles as the reference name for
+            this plane's HTML when directing the LLM at it. */}
+        <div className="hbo-hint" role="note">
+          Tip: reference this HTML via the plane header name
+          {headerText.trim() ? ` "${headerText.trim()}"` : ' (set above)'} when
+          asking the LLM to edit it.
+        </div>
+
         {/* Toolbar: tools, palette, history, code view */}
         <div className="hbo-toolbar">
           <div className="hbo-tool-group">
@@ -672,14 +732,24 @@ const HtmlBuilderOverlay = () => {
             <div className="hbo-code-panel">
               <div className="hbo-code-head">
                 <span>HTML</span>
-                <button
-                  type="button"
-                  className="hbo-mini-btn"
-                  title="Re-parse the edited HTML into elements"
-                  onClick={() => applyCodeText(codeText)}
-                >
-                  Apply
-                </button>
+                <div className="hbo-code-head-actions">
+                  <button
+                    type="button"
+                    className="hbo-mini-btn"
+                    title="Copy the page HTML to the clipboard"
+                    onClick={() => void copyCodeToClipboard()}
+                  >
+                    {copied ? 'Copied ✓' : 'Copy'}
+                  </button>
+                  <button
+                    type="button"
+                    className="hbo-mini-btn"
+                    title="Re-parse the edited HTML into elements"
+                    onClick={() => applyCodeText(codeText)}
+                  >
+                    Apply
+                  </button>
+                </div>
               </div>
               <textarea
                 ref={codeTextRef}
