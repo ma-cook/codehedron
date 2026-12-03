@@ -187,7 +187,7 @@ Example flow:
   4. Call add_task("Create email verification flow")
   5. Output a Merfolk diagram with ONLY the new nodes (Auth Service, JWT Module, RBAC Middleware, Email Service) marked with {planned: true}
 
-When the user asks follow-up questions or adds more requirements, UPDATE the diagram to include new components. Output a NEW complete merfolk block (not a partial one) that shows only the planned additions.`;
+When the user asks follow-up questions or adds more requirements, add the new actionable steps to the plan with add_task AND update the diagram to include the new components. Output a NEW complete merfolk block (not a partial one) that shows only the planned additions.`;
 
 const FEW_SHOT_EXAMPLES = [
   {

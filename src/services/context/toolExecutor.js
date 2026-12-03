@@ -1257,12 +1257,18 @@ export async function refreshRepoWorkingCopies({ githubContext } = {}) {
   return originals;
 }
 
-// Plan tools resolve their target plan from the chat window's binding
-// (planContext.planId — set when the window pressed + or created its plan),
-// falling back to the primary plan for unbound callers.
+// Plan tools resolve their target plan from the chat window's LIVE binding
+// (planContext.windowId — rebinds take effect mid-run, e.g. create_plan
+// binding the window after the caller snapshotted planContext.planId), then
+// the pre-run snapshot, then the primary plan for unbound callers.
 function resolvePlanStateForTool(planContext) {
   const store = usePlanStore.getState();
-  const planId = planContext?.planId || store.getPrimaryPlanId();
+  const liveBinding = planContext?.windowId != null
+    ? store.getBoundPlanId(planContext.windowId)
+    : null;
+  const planId = (liveBinding && store.plans[liveBinding] ? liveBinding : null)
+    || planContext?.planId
+    || store.getPrimaryPlanId();
   return { store, planId, ...store.getPlanState(planId) };
 }
 
@@ -2207,11 +2213,19 @@ export async function executeTool(name, args, githubContext, fileTree = [], { ru
       if (!title) return { success: false, content: 'create_plan requires a "title" parameter' };
       try {
         const store = usePlanStore.getState();
-        const boundPlanId = planContext?.planId || null;
+        // Live binding first — an earlier create_plan in the same run may
+        // have rebound the window after the caller snapshotted planContext.
+        const liveBinding = planContext?.windowId != null
+          ? store.getBoundPlanId(planContext.windowId)
+          : null;
+        const boundPlanId = (liveBinding && store.plans[liveBinding] ? liveBinding : null)
+          || planContext?.planId
+          || null;
         if (boundPlanId && store.plans[boundPlanId]) {
-          // This chat window already owns a plan window — reuse it and just
-          // retitle, so its task list and run history stay intact.
+          // This chat window already owns a plan — reuse it and just retitle,
+          // so its task list and run history stay intact.
           await store.renamePlan(boundPlanId, title);
+          store.openPlanWindow(boundPlanId);
           const { tasks } = store.getPlanState(boundPlanId);
           return { success: true, content: `Using this window's plan "${title}" (id: ${boundPlanId}, ${tasks.length} existing tasks). Add tasks with add_task.` };
         }
@@ -2225,12 +2239,25 @@ export async function executeTool(name, args, githubContext, fileTree = [], { ru
             content: 'This plan has a task in progress or awaiting review. Finish or reject it before creating a new plan.',
           };
         }
+        if (plan) {
+          // Unbound window with an existing plan: adopt that plan instead of
+          // minting a second, window-less one. add_task's fallback routes to
+          // the fallback plan anyway, so a freshly minted plan would diverge
+          // from where the tasks actually land.
+          await store.renamePlan(plan.id, title);
+          if (planContext?.windowId != null) {
+            store.bindPlanToWindow(planContext.windowId, plan.id);
+          }
+          store.openPlanWindow(plan.id);
+          return { success: true, content: `Using this space's plan "${title}" (id: ${plan.id}, ${tasks.length} existing tasks). Add tasks with add_task.` };
+        }
         const newPlan = await store.createPlan(title);
         if (!newPlan) return { success: false, content: 'Failed to create plan.' };
         if (planContext?.windowId != null) {
           // Auto-bind: the window whose LLM created the plan now works it.
           store.bindPlanToWindow(planContext.windowId, newPlan.id);
         }
+        store.openPlanWindow(newPlan.id);
         return { success: true, content: `Created plan "${newPlan.title}" (id: ${newPlan.id}). Add tasks with add_task.` };
       } catch (err) {
         return { success: false, content: `Failed to create plan: ${err.message}` };
