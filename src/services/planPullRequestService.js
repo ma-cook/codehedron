@@ -24,9 +24,9 @@ import {
 
 const TOKEN = undefined;
 
-function prBranchName(task) {
-  const shortId = String(task?.id || '').replace(/[^a-z0-9]/gi, '').slice(0, 12);
-  return `hoverchart/plan-${shortId || Date.now()}`;
+function prBranchName(kind, refId) {
+  const shortId = String(refId || '').replace(/[^a-z0-9]/gi, '').slice(0, 12);
+  return `hoverchart/${kind}-${shortId || Date.now()}`;
 }
 
 function describeError(result, fallback) {
@@ -45,14 +45,22 @@ export async function getDefaultBranch(owner, repo) {
   return result.data.default_branch;
 }
 
-export async function createPlanPullRequest({
+/**
+ * Shared branch + commit + PR + ticket-update machinery. The plan-task flow
+ * and the direct code-mode flow differ only in naming; both deliver through a
+ * real GitHub PR so ticket review has real consequences (accept → merge).
+ */
+async function createTicketPullRequest({
   owner,
   repo,
-  task,
   ticket,
   files,
   diffs,
   defaultBranch,
+  branch,
+  commitMessage,
+  prTitle,
+  prBody,
 }) {
   if (!isGithubAuthenticated()) {
     return { ok: false, error: 'GitHub is not connected' };
@@ -64,7 +72,6 @@ export async function createPlanPullRequest({
     return { ok: false, error: 'No generated files to commit' };
   }
 
-  const branch = prBranchName(task);
   const baseRef = await getBranchRef(TOKEN, owner, repo, defaultBranch);
   if (!baseRef.ok) {
     return { ok: false, error: describeError(baseRef, 'Failed to read the default branch') };
@@ -79,22 +86,15 @@ export async function createPlanPullRequest({
     return { ok: false, error: describeError(branchResult, 'Failed to create the task branch') };
   }
 
-  const commit = await multiFileCommit(
-    TOKEN,
-    owner,
-    repo,
-    branch,
-    files,
-    `plan(${task.id.slice(0, 8)}): ${task.text.slice(0, 72)}`
-  );
+  const commit = await multiFileCommit(TOKEN, owner, repo, branch, files, commitMessage);
   if (!commit.ok) {
     await deleteBranchRef(TOKEN, owner, repo, branch);
     return { ok: false, error: describeError(commit, 'Failed to commit generated files') };
   }
 
   const prResult = await createPullRequest(TOKEN, owner, repo, {
-    title: `Plan task: ${task.text.slice(0, 90)}`,
-    body: `Automated plan task from hoverchart.\n\n**Task**\n${task.text}\n\n**Files**\n${files.map((file) => `- ${file.path}`).join('\n')}`,
+    title: prTitle,
+    body: prBody,
     head: branch,
     base: defaultBranch,
   });
@@ -121,6 +121,60 @@ export async function createPlanPullRequest({
     await deleteBranchRef(TOKEN, owner, repo, branch);
     return { ok: false, error: `Pull request created but ticket update failed: ${err.message}` };
   }
+}
+
+export async function createPlanPullRequest({
+  owner,
+  repo,
+  task,
+  ticket,
+  files,
+  diffs,
+  defaultBranch,
+}) {
+  return createTicketPullRequest({
+    owner,
+    repo,
+    ticket,
+    files,
+    diffs,
+    defaultBranch,
+    branch: prBranchName('plan', task?.id),
+    commitMessage: `plan(${task.id.slice(0, 8)}): ${task.text.slice(0, 72)}`,
+    prTitle: `Plan task: ${task.text.slice(0, 90)}`,
+    prBody: `Automated plan task from hoverchart.\n\n**Task**\n${task.text}\n\n**Files**\n${files.map((file) => `- ${file.path}`).join('\n')}`,
+  });
+}
+
+/**
+ * Direct code-mode delivery: same PR-backed flow the plan pipeline uses for
+ * every task, so a code-mode ticket's review has real consequences — the
+ * ticket lands in to_review with an open PR; Accept commits it, Merge PR
+ * merges it. Falls back to the pending-changes panel only when the caller
+ * chooses not to use the PR (or the PR creation fails).
+ */
+export async function createCodeModePullRequest({
+  owner,
+  repo,
+  ticket,
+  files,
+  diffs,
+  defaultBranch,
+}) {
+  const promptPreview = String(ticket?.promptPreview || 'code change').trim();
+  const promptFull = String(ticket?.promptFull || promptPreview).trim();
+  return createTicketPullRequest({
+    owner,
+    repo,
+    ticket,
+    files,
+    diffs,
+    defaultBranch,
+    branch: prBranchName('code', ticket?.id),
+    commitMessage: `code(${String(ticket?.id || '').slice(0, 8)}): ${promptPreview.slice(0, 72)}`,
+    prTitle: `Code change: ${promptPreview.slice(0, 90)}`,
+    prBody: `Automated code change from hoverchart.\n\n**Prompt**\n${promptFull}\n\n**Files**\n${files.map((file) => `- ${file.path}`).join('\n')}`,
+  });
 }
 
 export async function approveAndMergePlanPullRequest({ owner, repo, ticket }) {

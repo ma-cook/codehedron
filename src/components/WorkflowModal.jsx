@@ -32,7 +32,10 @@ async function acceptAndMergeTicket(ticket, context) {
   context.updateTicket(accepted);
   emitTicketAccepted(ticket.id, context.currentUserId);
 
-  if (!ticket.planTaskId && Array.isArray(ticket.diffs) && ticket.diffs.length > 0) {
+  // Panel-delivery tickets (no PR) copy their diffs into the pending-changes
+  // panel on accept. PR-backed tickets deliver through their pull request:
+  // the merge below is what actually lands the changes in the codebase.
+  if (!ticket.planTaskId && !ticket.githubPrNumber && Array.isArray(ticket.diffs) && ticket.diffs.length > 0) {
     const pendingChanges = ticket.diffs.map((d) => ({
       filePath: d.filePath,
       original: d.original,
@@ -45,7 +48,7 @@ async function acceptAndMergeTicket(ticket, context) {
     useCodeStore.getState().addPendingChanges(pendingChanges);
   }
 
-  if (!ticket.planTaskId || !accepted.githubPrNumber) return accepted;
+  if (!accepted.githubPrNumber) return accepted;
   if (!context.isEnabled()) return accepted;
 
   const owner = context.repoOwner || context.selectedRepo?.owner?.login || null;

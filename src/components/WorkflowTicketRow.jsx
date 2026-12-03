@@ -50,10 +50,16 @@ export default function WorkflowTicketRow({ ticket }) {
   const status = STATUS_STYLES[ticket.status] || STATUS_STYLES.in_progress;
   const isOwn = ticket.userId === currentUserId;
   const isPlanTicket = !!ticket.planTaskId;
-  const canDecide = ticket.status === 'to_review' && (!isOwn || isPlanTicket);
+  // The creator may review their own ticket whenever it has a real delivery
+  // action behind it — a plan task or any PR-backed ticket (direct code-mode
+  // runs). Own tickets with no PR keep the peer-review rule: their "accept"
+  // is only a status flip plus a pending-panel copy, which the author can do
+  // directly in the panel.
+  const hasPr = !!ticket.githubPrNumber;
+  const canDecide = ticket.status === 'to_review' && (!isOwn || isPlanTicket || hasPr);
   const canAccept = canDecide;
   const canReject = canDecide;
-  const canMerge = isPlanTicket && ticket.status === 'committed' && !!ticket.githubPrNumber;
+  const canMerge = hasPr && ticket.status === 'committed';
   const files = useMemo(() => ticket.filesTouched || [], [ticket.filesTouched]);
   const diffs = useMemo(() => ticket.diffs || [], [ticket.diffs]);
   const owner = repoOwner || selectedRepo?.owner?.login || null;
@@ -97,7 +103,11 @@ export default function WorkflowTicketRow({ ticket }) {
       updateTicket(updated);
       emitTicketAccepted(ticket.id, currentUserId);
 
-      if (!isPlanTicket && diffs.length > 0) {
+      // Accept copies ticket diffs into the pending-changes panel ONLY for
+      // panel-delivery tickets (no PR). PR-backed tickets deliver through
+      // their pull request — Accept commits the ticket, then Merge PR merges
+      // it into the codebase, mirroring the plan-task flow exactly.
+      if (!isPlanTicket && !ticket.githubPrNumber && diffs.length > 0) {
         const csState = useCodeStore.getState();
         const pendingChanges = diffs.map((d) => ({
           filePath: d.filePath,
@@ -132,7 +142,7 @@ export default function WorkflowTicketRow({ ticket }) {
         usePlanStore.getState()._applyTaskUpdate(planTask);
       }
       emitTicketRejected(ticket.id, currentUserId);
-      if (isPlanTicket && ticket.githubPrNumber && owner && repo) {
+      if (ticket.githubPrNumber && owner && repo) {
         await closePlanPullRequest({ owner, repo, ticket });
       }
     } catch (err) {
@@ -141,7 +151,7 @@ export default function WorkflowTicketRow({ ticket }) {
     } finally {
       setActionLoading(false);
     }
-  }, [ticket, currentUserId, updateTicket, isPlanTicket, owner, repo]);
+  }, [ticket, currentUserId, updateTicket, owner, repo]);
 
   const handleRemove = useCallback(async (e) => {
     e.stopPropagation();
@@ -164,7 +174,7 @@ export default function WorkflowTicketRow({ ticket }) {
       }
       removeTicket(ticket.id);
       emitTicketDeleted(ticket.id, ticket.spaceId);
-      if (isPlanTicket && ticket.status !== 'merged' && ticket.githubPrNumber && owner && repo) {
+      if (ticket.status !== 'merged' && ticket.githubPrNumber && owner && repo) {
         await closePlanPullRequest({ owner, repo, ticket });
       }
     } catch (err) {

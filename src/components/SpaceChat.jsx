@@ -45,6 +45,7 @@ import { saveDiagramDigest } from '../services/graphPersistence';
 import { createTicket, updateTicket, emitTicketCreated, emitTicketUpdated } from '../services/workflowService';
 import { buildWorkflowContext } from '../services/workflowCoordination';
 import { resolvePlanRunRequest, buildDirectCodePrompt, isQuestionPrompt } from '../services/planExecution';
+import { createCodeModePullRequest, getDefaultBranch } from '../services/planPullRequestService';
 import { registerPlanWorker, unregisterPlanWorker } from '../services/planWorkerRegistry';
 import usePlanStore from '../stores/planStore';
 import {
@@ -1394,12 +1395,63 @@ const SpaceChat = ({ spaceId, user, isOpen, onClose, onCreateObject, onDiagramGe
           }, []);
         generatedChanges = newChanges;
         generatedBlocks = mergedBlocks.length;
-        if (!options.skipPendingChanges) {
+
+        // Delivery, aligned with the plan pipeline: a direct send on a
+        // connected repo with fully-applied proposals delivers through a real
+        // branch + commit + PR, exactly like pressing play on a plan task —
+        // the ticket lands in to_review with an open PR, Accept commits it
+        // and Merge PR merges it. The pending-changes panel is only the
+        // fallback (no repo, PR failure, or a plan-task send whose own runner
+        // creates the PR) — never a second delivery surface for the same
+        // changes, which used to make "committed" a status with nothing
+        // behind it.
+        const prEligible = isDirectSend
+          && repoConnected
+          && newChanges.length > 0
+          && !newChanges.some((c) => c.isWholeFileProposal || hasSearchReplaceMarkers(c.proposed));
+        let prCreated = null;
+        if (workflowTicket && prEligible) {
+          try {
+            const prOwner = effRepo.owner?.login || effRepo.owner;
+            const prRepoName = effRepo.name;
+            let prBaseBranch = effRepo.default_branch || null;
+            if (!prBaseBranch) {
+              prBaseBranch = await getDefaultBranch(prOwner, prRepoName).catch(() => null);
+            }
+            const prFiles = newChanges.map((c) => ({ path: c.filePath, content: c.proposed }));
+            const prDiffs = newChanges.map((c) => ({
+              filePath: c.filePath,
+              original: c.original,
+              proposed: c.proposed,
+              action: c.action,
+            }));
+            const pr = await createCodeModePullRequest({
+              owner: prOwner,
+              repo: prRepoName,
+              ticket: workflowTicket,
+              files: prFiles,
+              diffs: prDiffs,
+              defaultBranch: prBaseBranch || 'main',
+            });
+            if (pr.ok) {
+              prCreated = pr;
+              workflowTicket = pr.ticket;
+              console.log(`[CodeSend] Opened PR #${pr.ticket.githubPrNumber} for ticket ${workflowTicket.id}: ${pr.ticket.githubPrUrl}`);
+            } else {
+              console.warn(`[CodeSend] PR delivery failed (${pr.error}) — falling back to the pending-changes panel`);
+            }
+          } catch (prErr) {
+            console.warn('[CodeSend] PR delivery failed — falling back to the pending-changes panel:', prErr.message);
+          }
+        }
+        if (!prCreated && !options.skipPendingChanges) {
           csState.addPendingChanges(newChanges);
         }
 
-        // Update workflow ticket with completed status and file diffs
-        if (workflowTicket) {
+        // Update workflow ticket with completed status and file diffs.
+        // Skipped when a PR was created: createCodeModePullRequest already
+        // moved the ticket to to_review with diffs + PR fields.
+        if (workflowTicket && !prCreated) {
           try {
             const ticketDiffs = newChanges.map((c) => ({
               filePath: c.filePath,
@@ -1421,9 +1473,14 @@ const SpaceChat = ({ spaceId, user, isOpen, onClose, onCreateObject, onDiagramGe
 
         const modifiedCount = newChanges.filter(c => c.action === 'modify').length;
         const createdCount = newChanges.filter(c => c.action === 'create').length;
-        let summary = `Generated ${mergedBlocks.length} file(s). ${modifiedCount} modified, ${createdCount} created. Review in the sidebar panel.`;
-        if (!repoConnected) {
-          summary += ' No repository is connected — changes were recorded against the cached snapshot. Reconnect the repo in the top bar to push them.';
+        let summary;
+        if (prCreated) {
+          summary = `Generated ${mergedBlocks.length} file(s). ${modifiedCount} modified, ${createdCount} created. Opened PR #${prCreated.ticket.githubPrNumber} — review and merge it in the workflow panel.`;
+        } else {
+          summary = `Generated ${mergedBlocks.length} file(s). ${modifiedCount} modified, ${createdCount} created. Review in the sidebar panel.`;
+          if (!repoConnected) {
+            summary += ' No repository is connected — changes were recorded against the cached snapshot. Reconnect the repo in the top bar to push them.';
+          }
         }
 
         // PRESERVE the model's output. The streamed assistant message used to be
