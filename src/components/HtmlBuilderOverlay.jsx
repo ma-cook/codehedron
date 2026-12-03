@@ -1,0 +1,702 @@
+// ---------------------------------------------------------------------------
+// HtmlBuilderOverlay — stage 1 overlay for the plane HTML builder.
+//
+// A full-screen modal mounted once at app level (AppShell, beside DialogHost;
+// renders nothing while htmlBuilderStore.open is false). It opens from the
+// plane object menu buttons (FaceUI isPlane branch). Stage 1 owns:
+//   • the page canvas (logical size = htmlBuilderStore.canvasSize, scaled to
+//     fit the viewport) with click-to-place tools, drag-drawn shapes,
+//     selection, move and resize gestures
+//   • the tool/palette toolbar (store-driven: setTool/setFontFamily/setColor)
+//   • the live code view: store.getHtml() made editable and re-parsed back
+//     through store.applyHtml() on Apply/blur (htmlMarkupService round-trip)
+//   • the exit gate: closing requires a page header — when the header is
+//     empty the overlay asks for one via dialogStore.requestPrompt
+//     (promptDialog) and stays open until a header is provided.
+// The header is overlay-local state for now; saving/persisting to the plane
+// lands in a later stage.
+// ---------------------------------------------------------------------------
+
+import React, {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
+import useHtmlBuilderStore, {
+  HTML_BUILDER_TOOLS,
+  HTML_BUILDER_FONTS,
+  HTML_BUILDER_PRESET_COLORS,
+} from '../stores/htmlBuilderStore';
+import useDialogStore, { promptDialog, notify } from '../stores/dialogStore';
+import './HtmlBuilderOverlay.css';
+
+// Toolbar metadata for the store's tool ids (see HTML_BUILDER_TOOLS).
+const TOOL_META = {
+  select: { icon: '⬚', title: 'Select, move and resize' },
+  heading: { icon: 'H', title: 'Place a heading (click)' },
+  paragraph: { icon: '¶', title: 'Place a paragraph (click)' },
+  section: { icon: '▭', title: 'Draw a section box (drag)' },
+  divider: { icon: '─', title: 'Draw a divider (drag)' },
+  image: { icon: '🖼️', title: 'Place an image (click)' },
+  button: { icon: 'B', title: 'Place a button (click)' },
+};
+
+const PLACE_TOOLS = new Set(['heading', 'paragraph', 'image', 'button']);
+const DRAW_TOOLS = new Set(['section', 'divider']);
+// Types whose text can be edited in place (double-click).
+const TEXT_EDITABLE_TYPES = new Set(['heading', 'paragraph', 'button']);
+
+// fx-* class names mirror FX_EFFECT_STYLES (htmlMarkupService) so the preview
+// renders the same effect classes the exported document carries.
+function fxClassNames(el) {
+  const fx = el && el.fx ? el.fx : {};
+  return [
+    fx.glow ? 'fx-glow' : '',
+    fx.filter ? `fx-${fx.filter}` : '',
+    fx.animation ? `fx-${fx.animation}` : '',
+  ]
+    .filter(Boolean)
+    .join(' ');
+}
+
+// Inline style for a builder element on the preview canvas. Mirrors the
+// inline styles elementToHtmlMarkup emits so preview ≈ exported page.
+function elementStyle(el) {
+  const base = {
+    position: 'absolute',
+    left: el.x,
+    top: el.y,
+    width: el.width,
+  };
+  switch (el.type) {
+    case 'section':
+    case 'container':
+      return { ...base, height: el.height, background: el.color || 'transparent' };
+    case 'heading':
+      return {
+        ...base,
+        margin: 0,
+        fontSize: el.fontSize,
+        textAlign: el.align || 'left',
+        color: el.color || '#000',
+        fontFamily: el.fontFamily,
+        fontWeight: 600,
+        lineHeight: 1.25,
+        whiteSpace: 'pre-wrap',
+      };
+    case 'paragraph':
+    case 'text':
+      return {
+        ...base,
+        margin: 0,
+        fontSize: el.fontSize,
+        textAlign: el.align || 'left',
+        color: el.color || '#000',
+        fontFamily: el.fontFamily,
+        lineHeight: 1.5,
+        whiteSpace: 'pre-wrap',
+      };
+    case 'image':
+      return { ...base, height: el.height, objectFit: 'cover', display: 'block' };
+    case 'button':
+      return {
+        ...base,
+        padding: `${el.paddingY != null ? el.paddingY : 10}px ${
+          el.paddingX != null ? el.paddingX : 18
+        }px`,
+        background: el.background || '#1d4ed8',
+        color: el.color || '#fff',
+        border: 0,
+        borderRadius: 6,
+        textAlign: 'center',
+        fontSize: 16,
+        fontFamily: el.fontFamily,
+        cursor: 'default',
+      };
+    case 'divider':
+      return {
+        ...base,
+        height: 0,
+        borderTop: '1px solid rgba(0, 0, 0, 0.2)',
+        margin: 0,
+      };
+    default:
+      return base;
+  }
+}
+
+const HtmlBuilderOverlay = () => {
+  // --- store state ---------------------------------------------------------
+  const open = useHtmlBuilderStore((s) => s.open);
+  const tool = useHtmlBuilderStore((s) => s.tool);
+  const elements = useHtmlBuilderStore((s) => s.elements);
+  const draft = useHtmlBuilderStore((s) => s.draft);
+  const selectedElementId = useHtmlBuilderStore((s) => s.selectedElementId);
+  const color = useHtmlBuilderStore((s) => s.color);
+  const fontFamily = useHtmlBuilderStore((s) => s.fontFamily);
+  const canvasSize = useHtmlBuilderStore((s) => s.canvasSize);
+  const codeViewOpen = useHtmlBuilderStore((s) => s.codeViewOpen);
+  const historyLen = useHtmlBuilderStore((s) => s.history.length);
+  const futureLen = useHtmlBuilderStore((s) => s.future.length);
+
+  // --- local state ---------------------------------------------------------
+  // Required page header (exit gate). Overlay-local for stage 1.
+  const [headerText, setHeaderText] = useState('');
+  // Code view buffer; synced from getHtml() when not being edited.
+  const [codeText, setCodeText] = useState('');
+  // In-place text edit (double-click on heading/paragraph/button). Refs mirror
+  // the state so blur/Enter commit the latest id/text without side effects
+  // inside state updaters (StrictMode double-invokes updaters), and the id-ref
+  // guard prevents a double commit when unmount-blur follows Enter/Escape.
+  const [editingId, setEditingId] = useState(null);
+  const [editingValue, setEditingValue] = useState('');
+  const editingIdRef = useRef(null);
+  const editingValueRef = useRef('');
+  // Measured size of the stage wrapper → canvas scale-to-fit.
+  const [stageSize, setStageSize] = useState({ width: 0, height: 0 });
+
+  const stageWrapRef = useRef(null);
+  const canvasInnerRef = useRef(null);
+  const codeTextRef = useRef(null);
+  const lastAppliedHtmlRef = useRef('');
+  const scaleRef = useRef(1);
+  // Active pointer gesture: { kind: 'draw'|'move'|'resize', ... }
+  const dragRef = useRef(null);
+
+  // --- canvas scale (fit the logical page into the stage area) -------------
+  const scale = useMemo(() => {
+    if (!stageSize.width || !stageSize.height) return 1;
+    return Math.min(
+      1,
+      stageSize.width / canvasSize.width,
+      stageSize.height / canvasSize.height
+    );
+  }, [stageSize, canvasSize]);
+
+  useEffect(() => {
+    scaleRef.current = scale;
+  }, [scale]);
+
+  useEffect(() => {
+    if (!open) return undefined;
+    const el = stageWrapRef.current;
+    if (!el) return undefined;
+    const update = () =>
+      setStageSize({ width: el.clientWidth, height: el.clientHeight });
+    update();
+    if (typeof ResizeObserver === 'undefined') {
+      window.addEventListener('resize', update);
+      return () => window.removeEventListener('resize', update);
+    }
+    const observer = new ResizeObserver(update);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [open, codeViewOpen]);
+
+  // Fresh session feel each open: select tool, no dangling draft. Code view
+  // visibility is intentionally NOT reset here so the plane menu's
+  // "Code View" button (open + show code) survives the open transition.
+  useEffect(() => {
+    if (!open) return;
+    const s = useHtmlBuilderStore.getState();
+    s.setTool('select');
+    s.cancelDraft();
+  }, [open]);
+
+  // --- coordinate helpers --------------------------------------------------
+  const toLogical = useCallback((clientX, clientY) => {
+    const el = canvasInnerRef.current;
+    if (!el) return { x: 0, y: 0 };
+    const rect = el.getBoundingClientRect();
+    const s = scaleRef.current || 1;
+    return { x: (clientX - rect.left) / s, y: (clientY - rect.top) / s };
+  }, []);
+
+  // History snapshot with an explicit pre-gesture element list. The store's
+  // pushHistory() snapshots the *current* elements, which during a gesture
+  // would capture the already-moved state; gestures therefore capture the
+  // elements array reference at pointer-down and push it on first movement.
+  const pushHistorySnapshot = useCallback((snapshot) => {
+    useHtmlBuilderStore.setState((st) => ({
+      history: [...st.history, snapshot],
+      future: [],
+    }));
+  }, []);
+
+  // Window-level pointer tracking for the active gesture (draw/move/resize).
+  const attachWindowDrag = useCallback(() => {
+    const onMove = (ev) => {
+      const d = dragRef.current;
+      if (!d) return;
+      const s = useHtmlBuilderStore.getState();
+      const pt = toLogical(ev.clientX, ev.clientY);
+      if (d.kind === 'draw') {
+        s.updateDraft(pt.x, pt.y);
+      } else if (d.kind === 'move') {
+        if (!d.pushed) {
+          pushHistorySnapshot(d.prevElements);
+          d.pushed = true;
+        }
+        s.moveElement(d.id, pt.x - d.offX, pt.y - d.offY);
+      } else if (d.kind === 'resize') {
+        if (!d.pushed) {
+          pushHistorySnapshot(d.prevElements);
+          d.pushed = true;
+        }
+        s.resizeElement(d.id, {
+          width: pt.x - d.x0 + d.w0,
+          height: d.axis === 'both' ? pt.y - d.y0 + d.h0 : undefined,
+        });
+      }
+    };
+    const onUp = () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      const d = dragRef.current;
+      dragRef.current = null;
+      if (d && d.kind === 'draw') {
+        const s = useHtmlBuilderStore.getState();
+        if (s.commitDraft()) s.setTool('select');
+      }
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+  }, [pushHistorySnapshot, toLogical]);
+
+  // --- canvas gestures -----------------------------------------------------
+  const handleCanvasPointerDown = (e) => {
+    if (e.button !== 0) return;
+    const s = useHtmlBuilderStore.getState();
+    if (s.tool === 'select') {
+      s.selectElement(null);
+      return;
+    }
+    const pt = toLogical(e.clientX, e.clientY);
+    if (DRAW_TOOLS.has(s.tool)) {
+      s.beginElement(pt.x, pt.y);
+      dragRef.current = { kind: 'draw' };
+      attachWindowDrag();
+    } else if (PLACE_TOOLS.has(s.tool)) {
+      if (s.addElement(s.tool, pt)) s.setTool('select');
+    }
+  };
+
+  const handleElementPointerDown = (e, el) => {
+    if (e.button !== 0) return;
+    if (useHtmlBuilderStore.getState().tool !== 'select') return;
+    e.stopPropagation();
+    const s = useHtmlBuilderStore.getState();
+    s.selectElement(el.id);
+    const pt = toLogical(e.clientX, e.clientY);
+    dragRef.current = {
+      kind: 'move',
+      id: el.id,
+      offX: pt.x - el.x,
+      offY: pt.y - el.y,
+      prevElements: s.elements,
+    };
+    attachWindowDrag();
+  };
+
+  const handleResizePointerDown = (e, el, axis) => {
+    if (e.button !== 0) return;
+    e.stopPropagation();
+    const s = useHtmlBuilderStore.getState();
+    const pt = toLogical(e.clientX, e.clientY);
+    dragRef.current = {
+      kind: 'resize',
+      id: el.id,
+      x0: pt.x,
+      y0: pt.y,
+      w0: el.width,
+      h0: el.height,
+      axis,
+      prevElements: s.elements,
+    };
+    attachWindowDrag();
+  };
+
+  // --- in-place text editing -------------------------------------------------
+  const startTextEdit = (el) => {
+    editingIdRef.current = el.id;
+    editingValueRef.current = el.text || '';
+    setEditingValue(el.text || '');
+    setEditingId(el.id);
+  };
+
+  const commitTextEdit = useCallback(() => {
+    const id = editingIdRef.current;
+    if (id == null) return;
+    editingIdRef.current = null;
+    useHtmlBuilderStore
+      .getState()
+      .updateElement(id, { text: editingValueRef.current });
+    setEditingId(null);
+  }, []);
+
+  const cancelTextEdit = useCallback(() => {
+    editingIdRef.current = null;
+    setEditingId(null);
+  }, []);
+
+  const promptForImageUrl = async (el) => {
+    const value = await promptDialog({
+      title: 'Image URL',
+      message: 'Enter the image source URL for this element.',
+      label: 'Image URL',
+      placeholder: 'https://…',
+      initialValue: el.src || '',
+      confirmLabel: 'Apply',
+    });
+    if (typeof value === 'string' && value.trim()) {
+      useHtmlBuilderStore
+        .getState()
+        .updateElement(el.id, { src: value.trim() });
+    }
+  };
+
+  const handleElementDoubleClick = (e, el) => {
+    e.stopPropagation();
+    if (TEXT_EDITABLE_TYPES.has(el.type)) startTextEdit(el);
+    else if (el.type === 'image') promptForImageUrl(el);
+  };
+
+  // --- code view -------------------------------------------------------------
+  // Re-parse the edited code view back into elements (htmlToElements on edit).
+  const applyCodeText = useCallback(
+    (text) => {
+      if (text === lastAppliedHtmlRef.current) return;
+      const count = useHtmlBuilderStore.getState().applyHtml(text);
+      lastAppliedHtmlRef.current = text;
+      if (count === 0) {
+        notify('No builder elements found in that HTML', { type: 'warning' });
+      }
+    },
+    [] // eslint-disable-line react-hooks/exhaustive-deps
+  );
+
+  // Keep the code text in sync with the document while the textarea is not
+  // being edited (canvas edits, undo/redo, re-parses).
+  useEffect(() => {
+    if (!codeViewOpen) return;
+    const ta = codeTextRef.current;
+    if (ta && document.activeElement === ta) return;
+    const html = useHtmlBuilderStore.getState().getHtml();
+    setCodeText(html);
+    lastAppliedHtmlRef.current = html;
+  }, [codeViewOpen, elements, canvasSize]);
+
+  // --- exit gate -------------------------------------------------------------
+  // Closing requires a page header: when it is empty, ask via
+  // dialogStore.requestPrompt; cancelling keeps the builder open.
+  const handleClose = useCallback(async () => {
+    let header = headerText;
+    if (!header.trim()) {
+      const value = await promptDialog({
+        title: 'Header required',
+        message:
+          'This page needs a header before you can exit the builder.',
+        label: 'Header text',
+        placeholder: 'e.g. My landing page',
+        initialValue: header,
+        confirmLabel: 'Save header & exit',
+        cancelLabel: 'Keep editing',
+      });
+      if (typeof value !== 'string' || !value.trim()) return; // stay open
+      header = value.trim();
+      setHeaderText(header);
+    }
+    const s = useHtmlBuilderStore.getState();
+    s.setOpen(false);
+    s.setCodeViewOpen(false);
+    s.setTool('select');
+    s.cancelDraft();
+    setEditingId(null);
+  }, [headerText]);
+
+  // --- keyboard --------------------------------------------------------------
+  useEffect(() => {
+    if (!open) return undefined;
+    const onKeyDown = (e) => {
+      // Never fight the dialog host's own Escape handling.
+      const dialog = useDialogStore.getState();
+      if (dialog.promptState || dialog.confirmState) return;
+      const s = useHtmlBuilderStore.getState();
+      const tag = e.target && e.target.tagName;
+      const inTextField = tag === 'INPUT' || tag === 'TEXTAREA';
+      if (e.key === 'Escape') {
+        // Text fields manage their own Escape (cancel edit / dismiss).
+        if (inTextField) return;
+        e.preventDefault();
+        if (editingId != null) cancelTextEdit();
+        else void handleClose();
+        return;
+      }
+      if (e.key === 'Delete' || e.key === 'Backspace') {
+        if (inTextField || editingId != null) return;
+        if (s.selectedElementId) {
+          e.preventDefault();
+          s.deleteElement(s.selectedElementId);
+        }
+      }
+    };
+    document.addEventListener('keydown', onKeyDown);
+    return () => document.removeEventListener('keydown', onKeyDown);
+  }, [open, editingId, handleClose, cancelTextEdit]);
+
+  // --- derived ---------------------------------------------------------------
+  const toolButtons = useMemo(
+    () => HTML_BUILDER_TOOLS.map((name) => ({ name, ...TOOL_META[name] })),
+    []
+  );
+
+  const renderElementBody = (el) => {
+    if (el.type === 'image') {
+      return <img src={el.src} alt={el.alt || ''} draggable={false} />;
+    }
+    if (el.type === 'section' || el.type === 'container') return null;
+    if (el.type === 'divider') return null;
+    return el.text;
+  };
+
+  const renderElement = (el, isDraft) => {
+    const selected = !isDraft && el.id === selectedElementId;
+    const editing = !isDraft && el.id === editingId;
+    const axis = el.type === 'section' || el.type === 'image' ? 'both' : 'x';
+    return (
+      <div
+        key={isDraft ? 'draft' : el.id}
+        className={[
+          'hbo-el',
+          `hbo-el--${el.type}`,
+          selected ? 'hbo-el--selected' : '',
+          fxClassNames(el),
+        ]
+          .filter(Boolean)
+          .join(' ')}
+        style={elementStyle(el)}
+        onPointerDown={
+          isDraft || editing ? undefined : (e) => handleElementPointerDown(e, el)
+        }
+        onDoubleClick={
+          isDraft || editing
+            ? undefined
+            : (e) => handleElementDoubleClick(e, el)
+        }
+      >
+        {renderElementBody(el)}
+        {selected && !editing && (
+          <span
+            className={`hbo-resize-handle hbo-resize-handle--${axis}`}
+            onPointerDown={(e) => handleResizePointerDown(e, el, axis)}
+          />
+        )}
+        {editing && (
+          <textarea
+            className="hbo-el-editor"
+            style={{
+              fontSize: el.fontSize || 16,
+              color: el.color || '#000',
+              fontFamily: el.fontFamily,
+              textAlign: el.align || 'left',
+              width: '100%',
+              height: '100%',
+              minHeight: el.height || undefined,
+            }}
+            value={editingValue}
+            autoFocus
+            onChange={(e) => {
+              editingValueRef.current = e.target.value;
+              setEditingValue(e.target.value);
+            }}
+            onBlur={commitTextEdit}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && !e.shiftKey) {
+                e.preventDefault();
+                commitTextEdit();
+              } else if (e.key === 'Escape') {
+                e.preventDefault();
+                e.stopPropagation();
+                cancelTextEdit();
+              }
+            }}
+          />
+        )}
+      </div>
+    );
+  };
+
+  if (!open) return null;
+
+  return (
+    <div className="hbo-backdrop" onPointerDown={(e) => e.stopPropagation()}>
+      <div className="hbo-window">
+        {/* Header row: title, required page header, exit */}
+        <div className="hbo-topbar">
+          <span className="hbo-title">Plane HTML Builder</span>
+          <label className="hbo-header-label" htmlFor="hbo-header-input">
+            Page header
+          </label>
+          <input
+            id="hbo-header-input"
+            className="hbo-header-input"
+            type="text"
+            value={headerText}
+            placeholder="Required to exit"
+            onChange={(e) => setHeaderText(e.target.value)}
+          />
+          <button
+            type="button"
+            className="hbo-done-btn"
+            onClick={() => void handleClose()}
+            title="Exit the builder (a page header is required)"
+          >
+            ✓ Done
+          </button>
+        </div>
+
+        {/* Toolbar: tools, palette, history, code view */}
+        <div className="hbo-toolbar">
+          <div className="hbo-tool-group">
+            {toolButtons.map((t) => (
+              <button
+                key={t.name}
+                type="button"
+                className={`hbo-tool-btn ${tool === t.name ? 'active' : ''}`}
+                title={t.title}
+                onClick={() => useHtmlBuilderStore.getState().setTool(t.name)}
+              >
+                {t.icon}
+              </button>
+            ))}
+          </div>
+          <select
+            className="hbo-font-select"
+            value={fontFamily}
+            title="Font for new elements"
+            onChange={(e) =>
+              useHtmlBuilderStore.getState().setFontFamily(e.target.value)
+            }
+          >
+            {HTML_BUILDER_FONTS.map((f) => (
+              <option key={f.value} value={f.value}>
+                {f.label}
+              </option>
+            ))}
+          </select>
+          <div className="hbo-colors">
+            {HTML_BUILDER_PRESET_COLORS.map((c) => (
+              <button
+                key={c}
+                type="button"
+                className={`hbo-color-swatch ${
+                  color.toLowerCase() === c.toLowerCase() ? 'active' : ''
+                }`}
+                style={{ background: c }}
+                title={c}
+                onClick={() => useHtmlBuilderStore.getState().setColor(c)}
+              />
+            ))}
+            <input
+              type="color"
+              className="hbo-color-custom"
+              title="Custom color"
+              value={/^#[0-9a-fA-F]{6}$/.test(color) ? color : '#000000'}
+              onChange={(e) =>
+                useHtmlBuilderStore.getState().setColor(e.target.value)
+              }
+            />
+          </div>
+          <div className="hbo-tool-group">
+            <button
+              type="button"
+              className="hbo-tool-btn"
+              title="Undo"
+              disabled={historyLen === 0}
+              onClick={() => useHtmlBuilderStore.getState().undo()}
+            >
+              ↶
+            </button>
+            <button
+              type="button"
+              className="hbo-tool-btn"
+              title="Redo"
+              disabled={futureLen === 0}
+              onClick={() => useHtmlBuilderStore.getState().redo()}
+            >
+              ↷
+            </button>
+            <button
+              type="button"
+              className={`hbo-tool-btn ${codeViewOpen ? 'active' : ''}`}
+              title="Toggle code view"
+              onClick={() => useHtmlBuilderStore.getState().toggleCodeView()}
+            >
+              {'</>'}
+            </button>
+          </div>
+        </div>
+
+        {/* Stage: canvas (+ code view side panel) */}
+        <div
+          className={`hbo-stage ${codeViewOpen ? 'hbo-stage--split' : ''}`}
+        >
+          <div className="hbo-stage-wrap" ref={stageWrapRef}>
+            <div
+              className="hbo-canvas-outer"
+              style={{
+                width: canvasSize.width * scale,
+                height: canvasSize.height * scale,
+              }}
+            >
+              <div
+                ref={canvasInnerRef}
+                className={`hbo-canvas ${
+                  tool === 'select' ? '' : 'hbo-canvas--place'
+                }`}
+                style={{
+                  width: canvasSize.width,
+                  height: canvasSize.height,
+                  transform: `scale(${scale})`,
+                }}
+                onPointerDown={handleCanvasPointerDown}
+              >
+                {elements.map((el) => renderElement(el, false))}
+                {draft && renderElement(draft, true)}
+              </div>
+            </div>
+          </div>
+          {codeViewOpen && (
+            <div className="hbo-code-panel">
+              <div className="hbo-code-head">
+                <span>HTML</span>
+                <button
+                  type="button"
+                  className="hbo-mini-btn"
+                  title="Re-parse the edited HTML into elements"
+                  onClick={() => applyCodeText(codeText)}
+                >
+                  Apply
+                </button>
+              </div>
+              <textarea
+                ref={codeTextRef}
+                className="hbo-code-textarea"
+                value={codeText}
+                spellCheck={false}
+                onChange={(e) => setCodeText(e.target.value)}
+                onBlur={() => applyCodeText(codeText)}
+              />
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+};
+
+HtmlBuilderOverlay.displayName = 'HtmlBuilderOverlay';
+
+export default HtmlBuilderOverlay;
