@@ -4,6 +4,7 @@ import { useRef } from 'react';
 import { useFrame } from '@react-three/fiber';
 import ColorPicker from './ColorPicker';
 import { useColorPickerStore, useFaceStore } from '../stores';
+import useHtmlBuilderStore from '../stores/htmlBuilderStore';
 import * as THREE from 'three';
 import { confirmDialog } from '../stores/dialogStore';
 
@@ -335,6 +336,34 @@ const FaceUI = React.memo(
               >
                 H
               </button>
+            )}
+            {/* Plane HTML builder: compose a web page from this plane.
+                Opens the HtmlBuilderOverlay (mounted in UIOverlay). */}
+            {isPlane && (
+              <>
+                <button
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    useHtmlBuilderStore.getState().setOpen(true);
+                  }}
+                  className="face-tool-button"
+                  title="HTML Builder"
+                >
+                  ⌗
+                </button>
+                <button
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    const s = useHtmlBuilderStore.getState();
+                    s.setOpen(true);
+                    s.setCodeViewOpen(true);
+                  }}
+                  className="face-tool-button"
+                  title="HTML Builder — Code View"
+                >
+                  {'</>'}
+                </button>
+              </>
             )}
             {/* Add border menu dropdown */}
             {showBorderMenu && (
