@@ -4,6 +4,7 @@ import DiagramApp from './App.jsx';
 import SharedCanvas from './components/SharedCanvas';
 import DialogHost from './components/DialogHost';
 import SvgDrawOverlay2D from './components/SvgDrawOverlay2D';
+import HtmlBuilderOverlay from './components/HtmlBuilderOverlay';
 import useSceneStore from './stores/sceneStore';
 import useObjectsStore from './stores/objectsStore';
 import useConnectionStore from './stores/connectionStore';
@@ -13,6 +14,7 @@ import useSpatialManagerStore from './stores/spatialManagerStore';
 import useAuthStore from './stores/authStore';
 import useSpaceManagerStore from './stores/spaceManagerStore';
 import useSvgDrawStore from './stores/svgDrawStore';
+import useHtmlBuilderStore from './stores/htmlBuilderStore';
 import { getContentStore } from './services/context/contentStore';
 import { clearAllCellCaches } from './services/cellObjectCache';
 import {
@@ -90,6 +92,7 @@ const AppShell = () => {
     useCodeStore.getState().reset();
     useSpatialManagerStore.getState().resetSpatialManager();
     useSvgDrawStore.getState().closeEditor();
+    useHtmlBuilderStore.getState().setOpen(false);
     clearAllCellCaches();
     try { getContentStore().clear(); } catch { /* singleton may not exist */ }
     window.history.pushState({}, '', window.location.pathname);
@@ -237,6 +240,7 @@ const AppShell = () => {
 
       <DialogHost />
       {svgEditorOpen && <SvgDrawOverlay2D fullPage />}
+      <HtmlBuilderOverlay />
     </>
   );
 };

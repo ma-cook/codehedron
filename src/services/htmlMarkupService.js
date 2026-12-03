@@ -167,6 +167,9 @@ export function elementToHtmlMarkup(el, options = {}) {
         `text-align:${align}`,
         `color:${typeof el.color === 'string' && el.color ? el.color : '#000'}`,
       ];
+      if (typeof el.fontFamily === 'string' && el.fontFamily.trim()) {
+        styles.push(`font-family:${el.fontFamily.trim()}`);
+      }
       return `<${level} style="${styles.join('; ')}"${idAttr}>${escapeHtml(text)}</${level}>`;
     }
     case 'paragraph':
@@ -185,6 +188,9 @@ export function elementToHtmlMarkup(el, options = {}) {
         `text-align:${align}`,
         `color:${typeof el.color === 'string' && el.color ? el.color : '#000'}`,
       ];
+      if (typeof el.fontFamily === 'string' && el.fontFamily.trim()) {
+        styles.push(`font-family:${el.fontFamily.trim()}`);
+      }
       return `<p style="${styles.join('; ')}"${idAttr}>${escapeHtml(text)}</p>`;
     }
     case 'image': {
@@ -501,6 +507,7 @@ export function htmlToElement(html) {
         fontSize: pxNum(styles, 'font-size', DEFAULT_HEADING_FONT_SIZE),
         align: alignOf(styles['text-align']),
         color: colorOf(styles.color, '#000'),
+        fontFamily: styles['font-family'] || undefined,
       };
     }
     case 'p': {
@@ -513,6 +520,7 @@ export function htmlToElement(html) {
         fontSize: pxNum(styles, 'font-size', DEFAULT_FONT_SIZE),
         align: alignOf(styles['text-align']),
         color: colorOf(styles.color, '#000'),
+        fontFamily: styles['font-family'] || undefined,
       };
     }
     case 'img': {
