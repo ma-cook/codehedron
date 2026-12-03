@@ -32,6 +32,7 @@ export { default as usePlanStore } from './planStore.js';
 export { default as useChatArchiveStore } from './chatArchiveStore.js';
 export { default as useChatWindowStore } from './chatWindowStore.js';
 export { default as useThemeStore } from './themeStore.js';
+export { default as useHtmlBuilderStore } from './htmlBuilderStore.js';
 
 // Export store utilities
 export * from './storeUtils.js';
