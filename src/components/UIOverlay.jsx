@@ -3061,7 +3061,7 @@ const UIOverlay = ({
                 aria-label={chatLocked ? 'login to access the chat window' : 'Group chat'}
                 aria-pressed={groupChatOpen}
               >
-                ◎
+                💬
               </button>
             </div>
           </div>
