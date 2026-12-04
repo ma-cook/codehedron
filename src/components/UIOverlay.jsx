@@ -55,6 +55,9 @@ import TopBar from './TopBar';
 import SvgDrawOverlay2D from './SvgDrawOverlay2D';
 import { OrganizationManager } from '../landing/components/OrganizationManager';
 import { signOut } from '../services/authService';
+import WebcamStreamCluster from './uioverlay/WebcamStreamCluster';
+import TopActionCluster, { ThemeToggleButton } from './uioverlay/TopActionCluster';
+import SpaceTypeUI from './uioverlay/SpaceTypeUI';
 import SpaceChat, { SPACE_CHAT_DEFAULT_WIDTH, SPACE_CHAT_DEFAULT_HEIGHT, SPACE_CHAT_GAP, CHAT_BOUNDS_LEFT, CHAT_BOUNDS_TOP, CHAT_BOUNDS_MARGIN, GROUP_CHAT_WINDOW_ID } from './SpaceChat';
 
 const defaultChatLayout = {
@@ -2003,84 +2006,19 @@ const UIOverlay = ({
   // Track when a diagram was auto-generated (GitHub scan, markdown upload, etc.)
   const diagramIsBeingGenerated = useRef(false);
 
-  const handleArrowClick = () => {
-    userHasManuallyToggled.current = true;
-    diagramIsBeingGenerated.current = false;
-    toggleConnectionsVisible();
-  };
-
   // Connection lines are intentionally NOT auto-shown. They only appear when the
   // user explicitly clicks the "show all connection lines" button
-  // (handleArrowClick -> toggleConnectionsVisible). The previous auto-show effect
-  // fired during progressive connection loading (count passing through the <=100
-  // window) and turned connections on at startup, which we do not want.
+  // (TopActionCluster's arrow button -> toggleConnectionsVisible). The previous
+  // auto-show effect fired during progressive connection loading (count passing
+  // through the <=100 window) and turned connections on at startup, which we do
+  // not want.
 
-  // Pinned webcam overlay
-  const pinnedWebcamPlaneId = useUIOverlayStore((state) => state.pinnedWebcamPlaneId);
-  const clearPinnedWebcam = useUIOverlayStore((state) => state.clearPinnedWebcam);
-  const pinnedVideoRef = useRef(null);
-  const pinnedStreamRef = useRef(null);
+  // Pinned webcam overlay lives in uioverlay/WebcamStreamCluster.jsx (memoized,
+  // self-subscribing to pinnedWebcamPlaneId only).
+  // Template menu lives in uioverlay/TemplateMenu.jsx (memoized, self-subscribing
+  // to templateOpen/templateConfig only).
 
-  useEffect(() => {
-    if (!pinnedWebcamPlaneId) {
-      // Clean up stream when unpinned
-      if (pinnedStreamRef.current) {
-        pinnedStreamRef.current.getTracks().forEach((t) => t.stop());
-        pinnedStreamRef.current = null;
-      }
-      if (pinnedVideoRef.current) {
-        pinnedVideoRef.current.srcObject = null;
-      }
-      return;
-    }
-
-    let cancelled = false;
-    navigator.mediaDevices
-      .getUserMedia({ video: true, audio: false })
-      .then((stream) => {
-        if (cancelled) {
-          stream.getTracks().forEach((t) => t.stop());
-          return;
-        }
-        pinnedStreamRef.current = stream;
-        if (pinnedVideoRef.current) {
-          pinnedVideoRef.current.srcObject = stream;
-        }
-      })
-      .catch((err) => {
-        console.error('Failed to get webcam for pinned overlay:', err);
-      });
-
-    return () => {
-      cancelled = true;
-      if (pinnedStreamRef.current) {
-        pinnedStreamRef.current.getTracks().forEach((t) => t.stop());
-        pinnedStreamRef.current = null;
-      }
-    };
-  }, [pinnedWebcamPlaneId]);
-
-  const handleUnpinWebcam = useCallback(() => {
-    clearPinnedWebcam();
-  }, [clearPinnedWebcam]);
-
-
-  const handleTemplateConfigChange = (field, value) => {
-    updateTemplateConfig('main', field, value);
-  };
-
-  const createTemplate = () => {
-    const {
-      objectType,
-      numberOfObjects,
-      distance,
-      templateShape,
-      orientation,
-    } = templateConfig;
-
-    // Get camera position and direction to position template 50 units in front
-    let templateCenter = [0, 0, -50]; // Default fallback position
-
+  if (!isAuthReady) {
     try {
       // Try to get camera from various sources
       const camera =
@@ -2326,25 +2264,10 @@ const UIOverlay = ({
 
   return (
     <>
-      {/* Pinned webcam overlay */}
-      {pinnedWebcamPlaneId && (
-        <div className="pinned-webcam-overlay">
-          <video
-            ref={pinnedVideoRef}
-            autoPlay
-            playsInline
-            muted
-            className="pinned-webcam-video"
-          />
-          <button
-            className="pinned-webcam-close"
-            onClick={handleUnpinWebcam}
-            title="Unpin webcam"
-          >
-            ✕
-          </button>
-        </div>
-      )}
+      {/* Pinned webcam overlay — isolated component: it subscribes only to
+          pinnedWebcamPlaneId, so diagram-store ticks and overlay writes no
+          longer re-render the live <video> element. */}
+      <WebcamStreamCluster />
       {' '}
       {/* Professional top bar — side menu, brand, action buttons, presence info */}
       <TopBar
@@ -2357,261 +2280,37 @@ const UIOverlay = ({
           <>
           <ThemeToggleButton />
           {(user || trialMode) && (
-            <>
-              <button
-                className={`top-bar-btn record ${isRecording ? 'recording' : ''}`}
-                onClick={handleRecordClick}
-                title={isRecording ? 'Stop Recording' : 'Start Recording'}
-                aria-label={isRecording ? 'Stop Recording' : 'Start Recording'}
-              >
-                {isRecording ? '■' : ''}
-              </button>
-
-              <div style={{ position: 'relative', display: 'inline-flex' }}>
-                {showConnectionsHint && (
-                  <div
-                    style={{
-                      position: 'absolute',
-                      top: '110%',
-                      left: '50%',
-                      transform: 'translateX(-50%)',
-                      background: 'rgba(0,0,0,0.85)',
-                      color: '#fff',
-                      fontSize: '11px',
-                      whiteSpace: 'nowrap',
-                      padding: '4px 8px',
-                      borderRadius: '4px',
-                      pointerEvents: 'none',
-                      zIndex: 9999,
-                    }}
-                  >
-                    Show connections
-                  </div>
-                )}
-                <button
-                  className={`top-bar-btn ${isConnectMode ? 'active' : ''} ${connectionsVisible ? '' : 'accent-orange'}`}
-                  onClick={handleArrowClick}
-                  title="Toggle Connection Lines"
-                  aria-label="Toggle Connection Lines"
-                >
-                  ↗
-                </button>
-              </div>
-
-              <button
-                className={`top-bar-btn ${cellBoundariesVisible ? 'active' : 'accent-blue'}`}
-                onClick={handleCellBoundariesToggle}
-                title="Toggle Cell Boundaries"
-                aria-label="Toggle Cell Boundaries"
-              >
-                ⬜
-              </button>
-
-              {is2DReady && (
-                <button
-                  className={`top-bar-btn ${viewMode === '2d' ? 'active' : ''}`}
-                  onClick={() => setViewMode(viewMode === '3d' ? '2d' : '3d')}
-                  title={viewMode === '3d' ? 'Switch to 2D Diagram' : 'Switch to 3D View'}
-                  aria-label="Toggle view mode"
-                  style={{ fontSize: 12, fontWeight: 600 }}
-                >
-                  {viewMode === '3d' ? '2D' : '3D'}
-                </button>
-              )}
-
-              <button
-                className="top-bar-btn delete"
-                onClick={handleDeleteAllCells}
-                disabled={isDeleting || window._bulkDeleteInProgress}
-                title="Delete All Objects in Space"
-                aria-label="Delete all objects"
-              >
-                {isDeleting ? '…' : '🗑'}
-              </button>
-
-              <button
-                className="top-bar-btn rescan"
-                onClick={() => handleRescan(currentDiagramRepo)}
-                disabled={!currentDiagramRepo || isScanning}
-                title={currentDiagramRepo?.name ? `Rescan ${currentDiagramRepo.name}` : 'No repo scanned yet'}
-                aria-label="Rescan repository"
-              >
-                ⟳
-              </button>
-
-              <button
-                className="top-bar-btn background-scan"
-                onClick={() => handleBackgroundScan(currentDiagramRepo)}
-                disabled={!currentDiagramRepo || (isScanning && !backgroundJobRef.current)}
-                title={
-                  backgroundJobRef.current
-                    ? 'Cancel background scan'
-                    : currentDiagramRepo?.name
-                      ? `Background-scan ${currentDiagramRepo.name} on the server`
-                      : 'No repo scanned yet'
-                }
-                aria-label="Start background scan"
-              >
-                BG
-              </button>
-
-              {is2DReady && (
-                <button
-                  className="top-bar-btn info"
-                  onClick={() => setAnalysisOpen(true)}
-                  title="Show repository analysis"
-                  aria-label="Show repository analysis"
-                >
-                  i
-                </button>
-              )}
-              <button
-                className="top-bar-btn workflow-btn"
-                onClick={() => useWorkflowStore.getState().toggleModal()}
-                title="Workflow — View LLM task tickets"
-                aria-label="Open workflow"
-              >
-                ☰
-              </button>
-              <button
-                className="top-bar-btn plan-btn"
-                onClick={() => usePlanStore.getState().togglePrimaryPlanWindow()}
-                title="Plan - View LLM task plan"
-                aria-label="Open plan"
-              >
-                ☑
-              </button>
-
-              {spaceType !== 'earth' && spaceType !== 'github_control_panel' && (
-                <div
-                  className="top-bar-template-wrap"
-                  style={{ position: 'relative', display: 'inline-flex' }}
-                >
-                  <button
-                    className={`top-bar-btn ${templateOpen ? 'active' : ''}`}
-                    onClick={() => toggleTemplate('main')}
-                    title="Templates"
-                    aria-label="Templates"
-                  >
-                    ◇
-                  </button>
-                  {templateOpen && (
-                    <div className="top-bar-dropdown">
-                      <div className="template-config">
-                        <div className="config-group">
-                          <label>Object Type:</label>
-                          <select
-                            value={templateConfig.objectType}
-                            onChange={(e) => handleTemplateConfigChange('objectType', e.target.value)}
-                          >
-                            <option value="cube">Cube</option>
-                            <option value="tetrahedron">Tetrahedron</option>
-                            <option value="dodecahedron">Dodecahedron</option>
-                            <option value="plane">Plane</option>
-                            <option value="text">Text</option>
-                          </select>
-                        </div>
-                        <div className="config-group">
-                          <label>Number of Objects:</label>
-                          <input
-                            type="number"
-                            min="1"
-                            max="50"
-                            value={templateConfig.numberOfObjects}
-                            onChange={(e) => handleTemplateConfigChange('numberOfObjects', parseInt(e.target.value))}
-                          />
-                        </div>
-                        <div className="config-group">
-                          <label>Distance Between:</label>
-                          <input
-                            type="number"
-                            min="1"
-                            max="100"
-                            value={templateConfig.distance}
-                            onChange={(e) => handleTemplateConfigChange('distance', parseInt(e.target.value))}
-                          />
-                        </div>
-                        <div className="config-group">
-                          <label>Template Shape:</label>
-                          <select
-                            value={templateConfig.templateShape}
-                            onChange={(e) => handleTemplateConfigChange('templateShape', e.target.value)}
-                          >
-                            <option value="plane">Plane</option>
-                            <option value="sphere">Sphere</option>
-                            <option value="cube">Cube</option>
-                          </select>
-                        </div>
-                        <div className="config-group">
-                          <label>Orientation:</label>
-                          <select
-                            value={templateConfig.orientation}
-                            onChange={(e) => handleTemplateConfigChange('orientation', e.target.value)}
-                          >
-                            <option value="horizontal">Horizontal</option>
-                            <option value="vertical">Vertical</option>
-                          </select>
-                        </div>
-                        <button className="create-template-button" onClick={createTemplate}>
-                          Create Template
-                        </button>
-                      </div>
-                    </div>
-                  )}
-                </div>
-              )}
-
-              <button
-                className="top-bar-btn"
-                onClick={handleDownloadMarkdown}
-                disabled={!lastGeneratedMarkdownUrl && !latestMarkdownUrl}
-                title={lastGeneratedMarkdownUrl || latestMarkdownUrl ? 'Download generated diagram markdown' : 'No diagram generated yet'}
-              >
-                ⤓
-              </button>
-
-              <div style={{ position: 'relative', display: 'inline-flex' }}>
-                <button
-                  className="top-bar-btn"
-                  onClick={handleMarkdownUpload}
-                  disabled={isProcessingMarkdown}
-                  title="Upload Markdown with Merfolk diagrams"
-                  aria-label="Upload Markdown"
-                >
-                  {isProcessingMarkdown ? '…' : 'M'}
-                </button>
-                <input
-                  ref={markdownFileInputRef}
-                  type="file"
-                  accept=".md,.markdown"
-                  style={{ display: 'none' }}
-                  onChange={handleMarkdownFileSelect}
-                />
-              </div>
-
-              <div style={{ position: 'relative', display: 'inline-flex' }}>
-                <button
-                  className="top-bar-btn"
-                  onClick={handleCsvUpload}
-                  disabled={isProcessingCsv}
-                  title="Upload CSV to create a 3D data visualization"
-                  aria-label="Upload CSV"
-                >
-                  {isProcessingCsv ? '…' : '⊞'}
-                </button>
-                <input
-                  ref={csvFileInputRef}
-                  type="file"
-                  accept=".csv"
-                  style={{ display: 'none' }}
-                  onChange={handleCsvFileSelect}
-                />
-              </div>
-
-              <ObjectSearch />
-            </>
+            <TopActionCluster
+              user={user}
+              trialMode={trialMode}
+              isConnectMode={isConnectMode}
+              currentSpaceId={currentSpaceId}
+              spaceType={spaceType}
+              currentDiagramRepo={currentDiagramRepo}
+              isScanning={isScanning}
+              isDeleting={isDeleting}
+              backgroundJobRef={backgroundJobRef}
+              lastGeneratedMarkdownUrl={lastGeneratedMarkdownUrl}
+              latestMarkdownUrl={latestMarkdownUrl}
+              isRecording={isRecording}
+              onSetRecording={setIsRecording}
+              isProcessingMarkdown={isProcessingMarkdown}
+              onSetProcessingMarkdown={setIsProcessingMarkdown}
+              showConnectionsHint={showConnectionsHint}
+              is2DReady={is2DReady}
+              viewMode={viewMode}
+              onToggleViewMode={() => setViewMode(viewMode === '3d' ? '2d' : '3d')}
+              onRescan={handleRescan}
+              onBackgroundScan={handleBackgroundScan}
+              onDeleteAllCells={handleDeleteAllCells}
+              onSetAnalysisOpen={setAnalysisOpen}
+              onNotification={setNotification}
+              onDownloadMarkdown={handleDownloadMarkdown}
+              onCreateObject={onCreateObject}
+              userHasManuallyToggledRef={userHasManuallyToggled}
+              diagramIsBeingGeneratedRef={diagramIsBeingGenerated}
+            />
           )}
-          </>
         }
         presence={
           <SpacePresenceAvatars
@@ -2645,11 +2344,6 @@ const UIOverlay = ({
         </div>
       )}
 
-      <RecordingFormatPrompt
-        open={recordingFormatOpen}
-        onSelect={handleFormatSelect}
-        onCancel={handleCancelPrompt}
-      />
       <RepoAnalysisOverlay
         open={analysisOpen}
         onClose={() => setAnalysisOpen(false)}
@@ -2664,12 +2358,12 @@ const UIOverlay = ({
       <div className={`sidebar-menu ${menuOpen ? 'open' : ''}`}>
         <div className="menu-content">
          
-            {spaceType === 'github_control_panel' && user?.uid && (
-              <div style={{ fontSize: '11px', color: '#888' }}>
-                <span>UUID: </span>
-                <span style={{ fontFamily: 'monospace', userSelect: 'all' }}>{user.uid}</span>
-              </div>
-            )}
+            <SpaceTypeUI
+              user={user}
+              spaceType={spaceType}
+              currentSpaceId={currentSpaceId}
+              isGithubAuthenticated={isGithubAuthenticated}
+            />
          
           {/* Runtime Website Scanner section */}
           {user && (
@@ -2711,199 +2405,6 @@ const UIOverlay = ({
                 </p>
               )}
             </div>
-          )}
-          {/* Github Control Panel Section */}
-          {spaceType === 'github_control_panel' && (
-            <div style={{ display: 'flex', flexDirection: 'column', gap: '12px', padding: '4px 0' }}>
-              {/* GitHub Auth */}
-              {isGithubAuthenticated ? (
-                <div className="github-repos-dropdown">
-                  <span style={{ color: '#28a745', fontSize: '14px' }}>✓ Connected to GitHub</span>
-                </div>
-              ) : (
-                <button
-                  className="github-login-button"
-                  onClick={() => (window.location.href = getGithubOAuthUrl())}
-                >
-                  Connect to GitHub
-                </button>
-              )}
-
-              {/* Repo Dropdown with Checkboxes */}
-              <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
-                <button
-                  className="repos-toggle-button"
-                  onClick={() => {
-                    if (!showRepos) { fetchRepositories(); }
-                    setShowRepos((prev) => !prev);
-                  }}
-                  style={{
-                    padding: '6px 12px',
-                    fontSize: '12px',
-                    border: '1px solid #555',
-                    borderRadius: '4px',
-                    background: '#333',
-                    color: '#eee',
-                    cursor: 'pointer',
-                    textAlign: 'left',
-                  }}
-                >
-                  {showRepos ? 'Hide Repositories ▼' : 'Show Repositories ▶'}
-                </button>
-                {showRepos && (
-                  <div style={{ maxHeight: '200px', overflowY: 'auto', border: '1px solid #444', borderRadius: '4px', background: '#1e1e1e' }}>
-                    {repositories.map((repo) => {
-                      const slug = `${repo.owner.login}/${repo.name}`;
-                      const isSelected = selectedRepoSlugs.has(slug);
-                      const alreadyConnected = pipelineConnectedRepos.some((r) => r.slug === slug);
-                      return (
-                        <label
-                          key={repo.id}
-                          style={{
-                            display: 'flex',
-                            alignItems: 'center',
-                            gap: '8px',
-                            padding: '4px 8px',
-                            cursor: 'pointer',
-                            fontSize: '12px',
-                            color: alreadyConnected ? '#4caf50' : '#ccc',
-                            background: isSelected ? '#2a3a4a' : 'transparent',
-                          }}
-                        >
-                          <input
-                            type="checkbox"
-                            checked={isSelected || alreadyConnected}
-                            disabled={alreadyConnected}
-                            onChange={() => {
-                              setSelectedRepoSlugs((prev) => {
-                                const next = new Set(prev);
-                                if (next.has(slug)) next.delete(slug);
-                                else next.add(slug);
-                                return next;
-                              });
-                            }}
-                          />
-                          {repo.name}
-                          {alreadyConnected && <span style={{ fontSize: '10px', color: '#4caf50' }}>✓</span>}
-                        </label>
-                      );
-                    })}
-                  </div>
-                )}
-                {selectedRepoSlugs.size > 0 && (
-                  <button
-                    onClick={async () => {
-                      // Compute camera position & forward direction
-                      const camera =
-                        window.cameraRef?.current?.camera ||
-                        window.camera ||
-                        window.orbitControls?.object;
-                      let basePos = [0, 0, -100];
-                      let rightDir = [1, 0, 0];
-                      if (camera) {
-                        const camPos = camera.position;
-                        const fwd = new THREE.Vector3();
-                        camera.getWorldDirection(fwd);
-                        // Base position: 300 units in front of camera
-                        basePos = [
-                          camPos.x + fwd.x * 300,
-                          camPos.y + fwd.y * 300,
-                          camPos.z + fwd.z * 300,
-                        ];
-                        // Right vector for spacing multiple containers
-                        const up = new THREE.Vector3(0, 1, 0);
-                        const right = new THREE.Vector3().crossVectors(fwd, up).normalize();
-                        // If camera looks straight up/down, fall back to world X
-                        if (right.length() < 0.01) right.set(1, 0, 0);
-                        rightDir = [right.x, right.y, right.z];
-                      }
-
-                      const slugs = [...selectedRepoSlugs];
-                      const spacing = 50;
-                      const totalWidth = (slugs.length - 1) * spacing;
-
-                      for (let i = 0; i < slugs.length; i++) {
-                        const [owner, repo] = slugs[i].split('/');
-                        // Center the group: offset from -totalWidth/2 to +totalWidth/2
-                        const offset = -totalWidth / 2 + i * spacing;
-                        const pos = [
-                          basePos[0] + rightDir[0] * offset,
-                          basePos[1] + rightDir[1] * offset,
-                          basePos[2] + rightDir[2] * offset,
-                        ];
-                        usePipelineStore.getState().addRepo(owner, repo);
-                        await createRepoContainer(owner, repo, user, currentSpaceId, pos);
-                      }
-                      usePipelineStore.getState().persistState(currentSpaceId);
-                      setSelectedRepoSlugs(new Set());
-                    }}
-                    style={{
-                      padding: '6px 12px',
-                      fontSize: '12px',
-                      border: 'none',
-                      borderRadius: '4px',
-                      background: '#2196f3',
-                      color: '#fff',
-                      cursor: 'pointer',
-                    }}
-                  >
-                    Create Containers ({selectedRepoSlugs.size})
-                  </button>
-                )}
-              </div>
-
-              {/* Connected Repos */}
-              {pipelineConnectedRepos.length > 0 && (
-                <div style={{ display: 'flex', flexWrap: 'wrap', gap: '4px' }}>
-                  {pipelineConnectedRepos.map((r) => (
-                    <span
-                      key={r.slug}
-                      style={{
-                        display: 'inline-flex',
-                        alignItems: 'center',
-                        gap: '4px',
-                        padding: '2px 8px',
-                        fontSize: '11px',
-                        borderRadius: '12px',
-                        background: '#2a3a2a',
-                        color: '#4caf50',
-                        border: '1px solid #4caf50',
-                      }}
-                    >
-                      {r.repo}
-                      <span
-                        style={{ cursor: 'pointer', marginLeft: '2px' }}
-                        onClick={() => {
-                          usePipelineStore.getState().removeRepo(r.slug);
-                          usePipelineStore.getState().persistState(currentSpaceId);
-                        }}
-                      >
-                        ×
-                      </span>
-                    </span>
-                  ))}
-                </div>
-              )}
-
-
-
-              {/* Auto-approve toggle */}
-              <label style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '12px', color: '#ccc', cursor: 'pointer' }}>
-                <input
-                  type="checkbox"
-                  checked={pipelineAutoApprove}
-                  onChange={(e) => {
-                    usePipelineStore.getState().setAutoApprove(e.target.checked);
-                    usePipelineStore.getState().persistState(currentSpaceId);
-                  }}
-                />
-                Auto-approve & merge PRs
-              </label>
-            </div>
-          )}
-          {/* Earth Space Sections */}
-          {spaceType === 'earth' && (
-            <EarthSidebarSections />
           )}
         </div>
       </div>
