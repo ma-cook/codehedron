@@ -6,9 +6,7 @@
   align-items: center;
   justify-content: center;
   padding: 20px;
-  background: rgba(6, 6, 8, 0.62);
-  backdrop-filter: blur(3px);
-  -webkit-backdrop-filter: blur(3px);
+  background: rgba(6, 6, 8, 0.72);
   animation: appDialogFade 0.16s ease-out;
 }
 

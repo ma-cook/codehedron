@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, useCallback } from 'react';
+import { useEffect, useRef, useState, useCallback, useMemo, memo, forwardRef, useImperativeHandle } from 'react';
 import { onSocket, emitSocket, api } from '../api-client';
 import {
   makeSession,
@@ -47,6 +47,8 @@ import { buildWorkflowContext } from '../services/workflowCoordination';
 import { resolvePlanRunRequest, buildDirectCodePrompt, isQuestionPrompt } from '../services/planExecution';
 import { createCodeModePullRequest, getDefaultBranch } from '../services/planPullRequestService';
 import { registerPlanWorker, unregisterPlanWorker } from '../services/planWorkerRegistry';
+import { createDragSession } from '../utils/dragSession';
+import { useShallow } from 'zustand/react/shallow';
 import usePlanStore from '../stores/planStore';
 import {
   isEncryptedSecret,
@@ -62,6 +64,109 @@ const getGuestId = () => {
   }
   return guestId;
 };
+
+// The provider cooldown badge owns its 1 Hz poll so a counting-down rate
+// limit re-renders this badge alone, not the whole chat window. It also stops
+// ticking when the window is closed (the old parent-level interval kept
+// running — and re-rendering the parent — even for closed windows).
+const CooldownBadge = memo(function CooldownBadge({ providerId, active }) {
+  const [remainingMs, setRemainingMs] = useState(0);
+
+  useEffect(() => {
+    if (!active || !providerId) {
+      setRemainingMs(0);
+      return undefined;
+    }
+    const tick = () => setRemainingMs(getProviderCooldownRemainingMs(providerId));
+    tick();
+    const intervalId = setInterval(tick, 1000);
+    return () => clearInterval(intervalId);
+  }, [active, providerId]);
+
+  if (remainingMs <= 0) return null;
+
+  return (
+    <div
+      className="space-chat-cooldown"
+      title="The provider returned a rate limit recently. New requests wait in a local cooldown until it clears."
+    >
+      ⏳ {Math.ceil(remainingMs / 1000)}s
+    </div>
+  );
+});
+
+// The streaming bubble owns the live LLM text as LOCAL state, updated through
+// an imperative handle (rAF-batched by the sender). Streaming chunks no longer
+// rebuild the messages array — the whole chat window stops re-rendering at
+// stream frame-rate; only this bubble does.
+const StreamingBubble = forwardRef(function StreamingBubble({ initialText }, ref) {
+  const [text, setText] = useState(initialText || '');
+
+  useImperativeHandle(ref, () => ({
+    update(fullText) {
+      setText(fullText ?? '');
+    },
+  }), []);
+
+  return (
+    <>
+      {text}
+      <span className="space-chat-streaming-cursor" />
+    </>
+  );
+});
+
+// Memoized group-chat row: each row re-renders only when its own message
+// object identity changes (presence/history socket appends keep every other
+// row's reference), not on every parent pass.
+const GroupMessageRow = memo(function GroupMessageRow({ msg, isOwn }) {
+  return (
+    <div className={`space-chat-message ${isOwn ? 'own' : ''}`}>
+      {!isOwn && (
+        <div className="space-chat-avatar" title={msg.displayName || 'User'}>
+          {msg.photoURL ? (
+            <img src={msg.photoURL} alt={msg.displayName} referrerPolicy="no-referrer"
+              onError={(e) => { e.target.style.display = 'none'; e.target.nextSibling.style.display = 'flex'; }}
+            />
+          ) : null}
+          <span style={{ display: msg.photoURL ? 'none' : 'flex' }}>
+            {senderInitials(msg.displayName)}
+          </span>
+        </div>
+      )}
+      <div className="space-chat-bubble-wrap">
+        {!isOwn && <div className="space-chat-name">{msg.displayName || 'User'}</div>}
+        <div className="space-chat-bubble">{msg.text}</div>
+      </div>
+    </div>
+  );
+});
+
+// Memoized plan/code row. Streaming rows render the StreamingBubble slot; the
+// finalized row (same key, streaming: false) unmounts it, so stale local
+// stream state never outlives the run.
+const LlmMessageRow = memo(function LlmMessageRow({ msg, streamBubbleRef }) {
+  const isUser = msg.role === 'user';
+  return (
+    <div className={`space-chat-message ${isUser ? 'own llm-user' : 'llm-assistant'}`}>
+      <div className="space-chat-bubble-wrap">
+        <div className="space-chat-bubble">
+          {msg.streaming ? (
+            <StreamingBubble ref={streamBubbleRef} initialText={msg.content} />
+          ) : (
+            msg.content
+          )}
+        </div>
+        {msg.diagramCreated && (
+          <div className="space-chat-merfolk-badge">✦ 3D diagram created</div>
+        )}
+        {msg.codeCreated && (
+          <div className="space-chat-merfolk-badge">✦ Code generated</div>
+        )}
+      </div>
+    </div>
+  );
+});
 
 // The commit SHA the current space's diagram was scanned/rescanned at (persisted
 // by UIOverlay). Threaded into githubContext so every GitHub fetch in the tool
@@ -217,6 +322,26 @@ function persistWindowLlm(windowId, key, value) {
   } catch { /* ignore */ }
 }
 
+// Constant slices for group-only windows: shallow-equal every poll, so the
+// group window never re-renders on code/LLM store churn it cannot display.
+const EMPTY_GROUP_SLICE = {
+  githubConnected: false,
+  selectedRepo: null,
+  selectedBranch: null,
+  branchStrategy: null,
+  techStack: null,
+};
+const EMPTY_GROUP_LLM_SLICE = {
+  providerId: null,
+  apiKey: null,
+  selectedModel: null,
+  reasoningEffort: null,
+  setProviderId: null,
+  setApiKey: null,
+  setSelectedModel: null,
+  setReasoningEffort: null,
+};
+
 const SpaceChat = ({ spaceId, user, isOpen, onClose, onCreateObject, onDiagramGenerated, onAddChat, onCreatePlan, windowId = 0, layout, onLayoutChange, launchRequest, variant = 'ai' }) => {
   const isPrimary = windowId === 0;
   // Group-variant windows host only the real-time group chat; AI windows host
@@ -237,63 +362,64 @@ const SpaceChat = ({ spaceId, user, isOpen, onClose, onCreateObject, onDiagramGe
   const currentLayoutRef = useRef(currentLayout);
   currentLayoutRef.current = currentLayout;
 
+  // rAF-batched move/resize sessions (dragSession): pointer bursts coalesce to
+  // at most one chatWindowStore write per frame instead of one per event.
+  const moveSessionRef = useRef(null);
+  const resizeSessionRef = useRef(null);
+
   useEffect(() => {
-    if (!dragging) return;
-    const handleMove = (e) => {
-      const cl = currentLayoutRef.current;
-      const dx = e.clientX - dragging.startX;
-      const dy = e.clientY - dragging.startY;
-      const minX = CHAT_BOUNDS_LEFT;
-      const minY = CHAT_BOUNDS_TOP;
-      const maxX = Math.max(minX, window.innerWidth - CHAT_BOUNDS_MARGIN - cl.width);
-      const maxY = Math.max(minY, window.innerHeight - CHAT_BOUNDS_MARGIN - cl.height);
-      if (onLayoutChange) {
-        onLayoutChange({
-          ...cl,
-          x: Math.min(maxX, Math.max(minX, dragging.startLeft + dx)),
-          y: Math.min(maxY, Math.max(minY, dragging.startTop + dy)),
-        });
-      }
-    };
-    const handleUp = () => setDragging(null);
-    document.addEventListener('mousemove', handleMove);
-    document.addEventListener('mouseup', handleUp);
-    return () => {
-      document.removeEventListener('mousemove', handleMove);
-      document.removeEventListener('mouseup', handleUp);
-    };
+    if (!dragging) return undefined;
+    moveSessionRef.current = createDragSession({
+      onMove: (e) => {
+        const cl = currentLayoutRef.current;
+        const dx = e.clientX - dragging.startX;
+        const dy = e.clientY - dragging.startY;
+        const minX = CHAT_BOUNDS_LEFT;
+        const minY = CHAT_BOUNDS_TOP;
+        const maxX = Math.max(minX, window.innerWidth - CHAT_BOUNDS_MARGIN - cl.width);
+        const maxY = Math.max(minY, window.innerHeight - CHAT_BOUNDS_MARGIN - cl.height);
+        if (onLayoutChange) {
+          onLayoutChange({
+            ...cl,
+            x: Math.min(maxX, Math.max(minX, dragging.startLeft + dx)),
+            y: Math.min(maxY, Math.max(minY, dragging.startTop + dy)),
+          });
+        }
+      },
+      onEnd: () => setDragging(null),
+    });
+    moveSessionRef.current.begin();
+    return undefined;
   }, [dragging, onLayoutChange]);
 
   useEffect(() => {
-    if (!resizing) return;
-    const handleMove = (e) => {
-      const cl = currentLayoutRef.current;
-      const dx = e.clientX - resizing.startX;
-      const dy = e.clientY - resizing.startY;
-      const next = { ...cl };
-      const maxW = Math.max(SPACE_CHAT_MIN_WIDTH, window.innerWidth - CHAT_BOUNDS_MARGIN - cl.x);
-      const maxH = Math.max(SPACE_CHAT_MIN_HEIGHT, window.innerHeight - CHAT_BOUNDS_MARGIN - cl.y);
-      if (resizing.edge === 'right' || resizing.edge === 'corner') {
-        next.width = Math.min(maxW, Math.max(SPACE_CHAT_MIN_WIDTH, resizing.startWidth + dx));
-      }
-      if (resizing.edge === 'left') {
-        const maxNewX = resizing.startLeft + resizing.startWidth - SPACE_CHAT_MIN_WIDTH;
-        const newX = Math.min(maxNewX, Math.max(CHAT_BOUNDS_LEFT, resizing.startLeft + dx));
-        next.x = newX;
-        next.width = resizing.startLeft + resizing.startWidth - newX;
-      }
-      if (resizing.edge === 'bottom' || resizing.edge === 'corner') {
-        next.height = Math.min(maxH, Math.max(SPACE_CHAT_MIN_HEIGHT, resizing.startHeight + dy));
-      }
-      if (onLayoutChange) onLayoutChange(next);
-    };
-    const handleUp = () => setResizing(null);
-    document.addEventListener('mousemove', handleMove);
-    document.addEventListener('mouseup', handleUp);
-    return () => {
-      document.removeEventListener('mousemove', handleMove);
-      document.removeEventListener('mouseup', handleUp);
-    };
+    if (!resizing) return undefined;
+    resizeSessionRef.current = createDragSession({
+      onMove: (e) => {
+        const cl = currentLayoutRef.current;
+        const dx = e.clientX - resizing.startX;
+        const dy = e.clientY - resizing.startY;
+        const next = { ...cl };
+        const maxW = Math.max(SPACE_CHAT_MIN_WIDTH, window.innerWidth - CHAT_BOUNDS_MARGIN - cl.x);
+        const maxH = Math.max(SPACE_CHAT_MIN_HEIGHT, window.innerHeight - CHAT_BOUNDS_MARGIN - cl.y);
+        if (resizing.edge === 'right' || resizing.edge === 'corner') {
+          next.width = Math.min(maxW, Math.max(SPACE_CHAT_MIN_WIDTH, resizing.startWidth + dx));
+        }
+        if (resizing.edge === 'left') {
+          const maxNewX = resizing.startLeft + resizing.startWidth - SPACE_CHAT_MIN_WIDTH;
+          const newX = Math.min(maxNewX, Math.max(CHAT_BOUNDS_LEFT, resizing.startLeft + dx));
+          next.x = newX;
+          next.width = resizing.startLeft + resizing.startWidth - newX;
+        }
+        if (resizing.edge === 'bottom' || resizing.edge === 'corner') {
+          next.height = Math.min(maxH, Math.max(SPACE_CHAT_MIN_HEIGHT, resizing.startHeight + dy));
+        }
+        if (onLayoutChange) onLayoutChange(next);
+      },
+      onEnd: () => setResizing(null),
+    });
+    resizeSessionRef.current.begin();
+    return undefined;
   }, [resizing, onLayoutChange]);
 
   const handleResizeStart = (edge, e) => {
@@ -345,8 +471,12 @@ const SpaceChat = ({ spaceId, user, isOpen, onClose, onCreateObject, onDiagramGe
     const persisted = loadPersistedMode(spaceId, windowId);
     return AI_CHAT_MODES.includes(persisted) ? persisted : 'plan';
   });
-  const [planMessages, setPlanMessages] = useState(() => loadPersistedMessages(spaceId, 'plan', windowId));
-  const [codeMessages, setCodeMessages] = useState(() => loadPersistedMessages(spaceId, 'code', windowId));
+  // Group-only windows never render plan/code history — skip the per-mount
+  // localStorage JSON.parse they would otherwise pay on every space switch.
+  const [planMessages, setPlanMessages] = useState(() =>
+    isGroupOnly ? [] : loadPersistedMessages(spaceId, 'plan', windowId));
+  const [codeMessages, setCodeMessages] = useState(() =>
+    isGroupOnly ? [] : loadPersistedMessages(spaceId, 'code', windowId));
   const [streaming, setStreaming] = useState(false);
   const [llmError, setLlmError] = useState(null);
   const streamingRef = useRef('');
@@ -357,8 +487,27 @@ const SpaceChat = ({ spaceId, user, isOpen, onClose, onCreateObject, onDiagramGe
   const workerOpenRef = useRef(isOpen);
   const workerStreamingRef = useRef(false);
   const rafPendingRef = useRef(false);
+  // Imperative channel to the live StreamingBubble — chunk flushes update the
+  // bubble directly instead of rebuilding the messages array.
+  const streamBubbleRef = useRef(null);
   const correctionsRef = useRef([]);
   const handledLaunchRequestRef = useRef(null);
+
+  // Presence identity for group-chat row ownership — hoisted so the map does
+  // not read sessionStorage per row per render.
+  const ownPresenceId = user ? user.uid : getGuestId();
+
+  // rAF-coalesced flush of the live stream text into the StreamingBubble.
+  // Chunk cadence never touches the messages arrays — the window body stops
+  // re-rendering at stream frame-rate; only the bubble does.
+  const updateStreamBubble = useCallback(() => {
+    if (rafPendingRef.current) return;
+    rafPendingRef.current = true;
+    requestAnimationFrame(() => {
+      rafPendingRef.current = false;
+      streamBubbleRef.current?.update(streamingRef.current || '');
+    });
+  }, []);
 
   // Unmount flush: the chat remounts on a space switch (space-scoped key in
   // UIOverlay), and the debounced persist effects never fire for the final <1s
@@ -411,19 +560,41 @@ const SpaceChat = ({ spaceId, user, isOpen, onClose, onCreateObject, onDiagramGe
     if (resolve) resolve(answer ?? '');
   }, []);
 
-  const githubConnected = useCodeStore(s => s.githubConnected);
-  const selectedRepo = useCodeStore(s => s.selectedRepo);
-  const selectedBranch = useCodeStore(s => s.selectedBranch);
-  const branchStrategy = useCodeStore(s => s.branchStrategy);
-  const techStack = useCodeStore(s => s.techStack);
-  const llmProviderId = useLlmStore(s => s.providerId);
-  const llmApiKey = useLlmStore(s => s.apiKey);
-  const llmSelectedModel = useLlmStore(s => s.selectedModel);
-  const llmReasoningEffort = useLlmStore(s => s.reasoningEffort);
-  const llmSetProviderId = useLlmStore(s => s.setProviderId);
-  const llmSetApiKey = useLlmStore(s => s.setApiKey);
-  const llmSetSelectedModel = useLlmStore(s => s.setSelectedModel);
-  const llmSetReasoningEffort = useLlmStore(s => s.setReasoningEffort);
+  // Collapsed store subscriptions (useShallow): two selector runs per store
+  // write instead of thirteen, multiplied by every mounted window. Group-only
+  // windows select a constant empty slice — they never render plan/code UI.
+  const {
+    githubConnected, selectedRepo, selectedBranch, branchStrategy, techStack,
+  } = useCodeStore(useShallow((s) => (
+    isGroupOnly ? EMPTY_GROUP_SLICE : {
+      githubConnected: s.githubConnected,
+      selectedRepo: s.selectedRepo,
+      selectedBranch: s.selectedBranch,
+      branchStrategy: s.branchStrategy,
+      techStack: s.techStack,
+    }
+  )));
+  const {
+    providerId: llmProviderId,
+    apiKey: llmApiKey,
+    selectedModel: llmSelectedModel,
+    reasoningEffort: llmReasoningEffort,
+    setProviderId: llmSetProviderId,
+    setApiKey: llmSetApiKey,
+    setSelectedModel: llmSetSelectedModel,
+    setReasoningEffort: llmSetReasoningEffort,
+  } = useLlmStore(useShallow((s) => (
+    isGroupOnly ? EMPTY_GROUP_LLM_SLICE : {
+      providerId: s.providerId,
+      apiKey: s.apiKey,
+      selectedModel: s.selectedModel,
+      reasoningEffort: s.reasoningEffort,
+      setProviderId: s.setProviderId,
+      setApiKey: s.setApiKey,
+      setSelectedModel: s.setSelectedModel,
+      setReasoningEffort: s.setReasoningEffort,
+    }
+  )));
 
   const [windowLlm, setWindowLlm] = useState(() => loadWindowLlm(windowId));
   workerLlmRef.current = windowLlm;
@@ -551,7 +722,6 @@ const SpaceChat = ({ spaceId, user, isOpen, onClose, onCreateObject, onDiagramGe
   const [pushNotification, setPushNotification] = useState(null);
   const [associatedCount, setAssociatedCount] = useState(0);
   const [scanProgress, setScanProgress] = useState(null);
-  const [cooldownRemainingMs, setCooldownRemainingMs] = useState(0);
 
   const llmMessages = chatMode === 'plan' ? planMessages : codeMessages;
 
@@ -560,29 +730,16 @@ const SpaceChat = ({ spaceId, user, isOpen, onClose, onCreateObject, onDiagramGe
   const llmLocked = chatMode !== 'group' && !windowLlm.apiKey;
   const reasoningEffortSupported = modelSupportsReasoningEffort(windowLlm.selectedModel);
 
-  // The client-side pacer can hold a send silently while a persisted 429
-  // cooldown runs down (see zenService waitForRateLimit). Poll the remaining
-  // time so the model bar can show the wait instead of a dead-looking input.
-  useEffect(() => {
-    if (chatMode !== 'plan' && chatMode !== 'code') {
-      setCooldownRemainingMs(0);
-      return undefined;
-    }
-    const providerId = windowLlm.providerId || useLlmStore.getState().providerId;
-    if (!providerId) {
-      setCooldownRemainingMs(0);
-      return undefined;
-    }
-    const tick = () => setCooldownRemainingMs(getProviderCooldownRemainingMs(providerId));
-    tick();
-    const intervalId = setInterval(tick, 1000);
-    return () => clearInterval(intervalId);
-  }, [chatMode, windowLlm.providerId, isOpen]);
+  // The provider cooldown poll lives in the CooldownBadge child — a counting
+  // rate limit no longer re-renders this whole window at 1 Hz.
 
   // Hide the "create a 3D diagram" suggestion once the user has actually
   // asked for a diagram in this plan conversation.
-  const planRequestedDiagram = planMessages.some(
-    (m) => m.role === 'user' && /diagram/i.test(m.content || '')
+  const planRequestedDiagram = useMemo(
+    () => planMessages.some(
+      (m) => m.role === 'user' && /diagram/i.test(m.content || '')
+    ),
+    [planMessages]
   );
 
   useEffect(() => {
@@ -682,7 +839,9 @@ const SpaceChat = ({ spaceId, user, isOpen, onClose, onCreateObject, onDiagramGe
     setInput('');
     isNearBottomRef.current = true;
 
-    const userMessage = { role: 'user', content: text };
+    // Stable row key: persisted user messages load back without one, which
+    // silently falls back to index keys against the stream row's remove/re-append.
+    const userMessage = { key: `user-${Date.now()}`, role: 'user', content: text };
     const updatedMessages = [...planMessages, userMessage];
     setPlanMessages(updatedMessages);
     markSignificant();
@@ -746,23 +905,7 @@ const SpaceChat = ({ spaceId, user, isOpen, onClose, onCreateObject, onDiagramGe
         sceneObjects,
         onChunk: (delta, fullText) => {
           streamingRef.current = fullText;
-          if (!rafPendingRef.current) {
-            rafPendingRef.current = true;
-            requestAnimationFrame(() => {
-              rafPendingRef.current = false;
-              const snapshot = streamingRef.current;
-              setPlanMessages((prev) => {
-                const streamMsg = {
-                  key: currentStreamKey,
-                  role: 'assistant',
-                  content: snapshot,
-                  streaming: true,
-                };
-                const withoutStreaming = prev.filter(m => m.key !== currentStreamKey);
-                return [...withoutStreaming, streamMsg];
-              });
-            });
-          }
+          updateStreamBubble();
         },
         onRetrieval: ({ chunkIds, round }) => {
           console.log(`[ToolRound] Plan tool round ${round}: ${chunkIds.join(', ')}`);
@@ -778,23 +921,7 @@ const SpaceChat = ({ spaceId, user, isOpen, onClose, onCreateObject, onDiagramGe
             label = `Executing ${tool} (${index}/${total})...`;
           }
           streamingRef.current = currentText + '\n' + label;
-          if (!rafPendingRef.current) {
-            rafPendingRef.current = true;
-            requestAnimationFrame(() => {
-              rafPendingRef.current = false;
-              const snapshot = streamingRef.current;
-              setPlanMessages((prev) => {
-                const streamMsg = {
-                  key: currentStreamKey,
-                  role: 'assistant',
-                  content: snapshot,
-                  streaming: true,
-                };
-                const withoutStreaming = prev.filter(m => m.key !== currentStreamKey);
-                return [...withoutStreaming, streamMsg];
-              });
-            });
-          }
+          updateStreamBubble();
         },
       });
 
@@ -910,7 +1037,7 @@ const SpaceChat = ({ spaceId, user, isOpen, onClose, onCreateObject, onDiagramGe
       streamingRef.current = '';
       abortControllerRef.current = null;
     }
-  }, [input, streaming, planMessages, spaceId, user, windowId, windowLlm, selectedRepo, selectedBranch, onDiagramGenerated, markSignificant, handleClarify]);
+  }, [input, streaming, planMessages, spaceId, user, windowId, windowLlm, selectedRepo, selectedBranch, onDiagramGenerated, markSignificant, handleClarify, updateStreamBubble]);
 
   const sendCodeText = useCallback(async (rawText, options = {}) => {
     const text = String(rawText || '').trim();
@@ -951,7 +1078,8 @@ const SpaceChat = ({ spaceId, user, isOpen, onClose, onCreateObject, onDiagramGe
     if (options.clearInput !== false) setInput('');
     isNearBottomRef.current = true;
 
-    const userMessage = { role: 'user', content: options.userMessageText || text };
+    // Stable row key (see the plan-mode send path).
+    const userMessage = { key: `user-${Date.now()}`, role: 'user', content: options.userMessageText || text };
     const updatedMessages = [...codeMessages, userMessage];
     setCodeMessages(updatedMessages);
     markSignificant();
@@ -1140,23 +1268,7 @@ const SpaceChat = ({ spaceId, user, isOpen, onClose, onCreateObject, onDiagramGe
         sceneObjects,
         onChunk: (delta, fullText) => {
           streamingRef.current = fullText;
-          if (!rafPendingRef.current) {
-            rafPendingRef.current = true;
-            requestAnimationFrame(() => {
-              rafPendingRef.current = false;
-              const snapshot = streamingRef.current;
-              setCodeMessages((prev) => {
-                const streamMsg = {
-                  key: currentStreamKey,
-                  role: 'assistant',
-                  content: snapshot,
-                  streaming: true,
-                };
-                const withoutStreaming = prev.filter(m => m.key !== currentStreamKey);
-                return [...withoutStreaming, streamMsg];
-              });
-            });
-          }
+          updateStreamBubble();
         },
         onRetrieval: ({ chunkIds, round }) => {
           console.log(`[ToolRound] Tool execution round ${round}: ${chunkIds.join(', ')}`);
@@ -1172,23 +1284,7 @@ const SpaceChat = ({ spaceId, user, isOpen, onClose, onCreateObject, onDiagramGe
             label = `Executing ${tool} (${index}/${total})...`;
           }
           streamingRef.current = currentText + '\n' + label;
-          if (!rafPendingRef.current) {
-            rafPendingRef.current = true;
-            requestAnimationFrame(() => {
-              rafPendingRef.current = false;
-              const snapshot = streamingRef.current;
-              setCodeMessages((prev) => {
-                const streamMsg = {
-                  key: currentStreamKey,
-                  role: 'assistant',
-                  content: snapshot,
-                  streaming: true,
-                };
-                const withoutStreaming = prev.filter(m => m.key !== currentStreamKey);
-                return [...withoutStreaming, streamMsg];
-              });
-            });
-          }
+          updateStreamBubble();
         },
       });
 
@@ -1575,7 +1671,7 @@ const SpaceChat = ({ spaceId, user, isOpen, onClose, onCreateObject, onDiagramGe
       // if the run exited early (abort, error) before its own endRun().
       useLlmEditActivityStore.getState().endRun();
     }
-  }, [streaming, codeMessages, spaceId, windowId, user, selectedRepo, selectedBranch, techStack, windowLlm, markSignificant, handleClarify]);
+  }, [streaming, codeMessages, spaceId, windowId, user, selectedRepo, selectedBranch, techStack, windowLlm, markSignificant, handleClarify, updateStreamBubble]);
 
   const handleCodeSend = useCallback(async () => {
     if (!input.trim() || streaming) return;
@@ -2349,30 +2445,13 @@ const SpaceChat = ({ spaceId, user, isOpen, onClose, onCreateObject, onDiagramGe
             {messages.length === 0 && !loadingMore && (
               <div className="space-chat-empty">No messages yet. Say hello!</div>
             )}
-            {messages.map((msg) => {
-              const ownId = user ? user.uid : getGuestId();
-              const isOwn = msg.userId === ownId;
-              return (
-                <div key={msg.key} className={`space-chat-message ${isOwn ? 'own' : ''}`}>
-                  {!isOwn && (
-                    <div className="space-chat-avatar" title={msg.displayName || 'User'}>
-                      {msg.photoURL ? (
-                        <img src={msg.photoURL} alt={msg.displayName} referrerPolicy="no-referrer"
-                          onError={(e) => { e.target.style.display = 'none'; e.target.nextSibling.style.display = 'flex'; }}
-                        />
-                      ) : null}
-                      <span style={{ display: msg.photoURL ? 'none' : 'flex' }}>
-                        {senderInitials(msg.displayName)}
-                      </span>
-                    </div>
-                  )}
-                  <div className="space-chat-bubble-wrap">
-                    {!isOwn && <div className="space-chat-name">{msg.displayName || 'User'}</div>}
-                    <div className="space-chat-bubble">{msg.text}</div>
-                  </div>
-                </div>
-              );
-            })}
+            {messages.map((msg) => (
+              <GroupMessageRow
+                key={msg.key}
+                msg={msg}
+                isOwn={msg.userId === ownPresenceId}
+              />
+            ))}
           </>
         )}
 
@@ -2459,22 +2538,12 @@ const SpaceChat = ({ spaceId, user, isOpen, onClose, onCreateObject, onDiagramGe
                   </div>
                 );
               }
-              const isUser = msg.role === 'user';
               return (
-                <div key={msg.key} className={`space-chat-message ${isUser ? 'own llm-user' : 'llm-assistant'}`}>
-                  <div className="space-chat-bubble-wrap">
-                    <div className="space-chat-bubble">
-                      {msg.content}
-                      {msg.streaming && <span className="space-chat-streaming-cursor" />}
-                    </div>
-                    {msg.diagramCreated && (
-                      <div className="space-chat-merfolk-badge">✦ 3D diagram created</div>
-                    )}
-                    {msg.codeCreated && (
-                      <div className="space-chat-merfolk-badge">✦ Code generated</div>
-                    )}
-                  </div>
-                </div>
+                <LlmMessageRow
+                  key={msg.key}
+                  msg={msg}
+                  streamBubbleRef={streamBubbleRef}
+                />
               );
             })}
           </>
@@ -2519,14 +2588,10 @@ const SpaceChat = ({ spaceId, user, isOpen, onClose, onCreateObject, onDiagramGe
               <option key={effort} value={effort}>Reason: {effort}</option>
             ))}
           </select>
-          {cooldownRemainingMs > 0 && (
-            <div
-              className="space-chat-cooldown"
-              title="The provider returned a rate limit recently. New requests wait in a local cooldown until it clears."
-            >
-              ⏳ {Math.ceil(cooldownRemainingMs / 1000)}s
-            </div>
-          )}
+          <CooldownBadge
+            providerId={windowLlm.providerId || useLlmStore.getState().providerId}
+            active={(chatMode === 'plan' || chatMode === 'code') && isOpen}
+          />
         </div>
       )}
 

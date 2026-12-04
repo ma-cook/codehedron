@@ -989,17 +989,6 @@ const Sphere = React.memo(
       return headerPosition;
     };
 
-    const getFaceUIPosition = (faceIndex, offset = 3) => {
-      const { center, normal } = getFaceInfo(faceIndex);
-
-      // Use the normal vector to offset the UI position from the face center
-      return [
-        center[0] + normal[0] + offset,
-        center[1] + normal[1] + offset,
-        center[2] + normal[2] + offset,
-      ];
-    };
-
     // OPTIMIZATION: Memoize getFaceTextPosition since it depends on static geometry
     const getFaceTextPosition = useCallback(
       (faceIndex) => {
@@ -1156,6 +1145,38 @@ const Sphere = React.memo(
       return [0, 5 + 5, 0]; // 5 (radius) + 5 (fixed offset) units up
     };
 
+    // PERFORMANCE: stable position arrays so FaceUI / TextStyleUI keep their
+    // React.memo identity between re-renders — fresh arrays from
+    // getFaceUIPosition / the inline IIFE defeated their position ===
+    // comparators every render. Both only depend on the active face index
+    // (geometry is static) plus the dodecahedron's y-scale for the offset.
+    const activeFaceUIPosition = useMemo(() => {
+      const faceIndex = dodecahedron?.activeFace;
+      if (faceIndex === null || faceIndex === undefined) return null;
+      const { center, normal } = getFaceInfo(faceIndex);
+      return [
+        center[0] + normal[0] + 3,
+        center[1] + normal[1] + 3,
+        center[2] + normal[2] + 3,
+      ];
+    }, [dodecahedron?.activeFace, getFaceInfo]);
+
+    // Y-scale used for the face-text style UI offset (extracted for a
+    // statically-checkable useMemo dependency).
+    const faceTextScaleY = dodecahedron?.scale?.[1];
+
+    const faceTextStyleUIPosition = useMemo(() => {
+      const faceTextIndex = dodecahedron?.activeFaceText;
+      if (faceTextIndex === null || faceTextIndex === undefined) return null;
+      const { position: faceTextPos } = getFaceTextPosition(faceTextIndex);
+      // Apply offset in world space, not in scaled space
+      return [
+        faceTextPos[0],
+        faceTextPos[1] + 2 * (1 / (faceTextScaleY || 1)),
+        faceTextPos[2],
+      ];
+    }, [dodecahedron?.activeFaceText, faceTextScaleY, getFaceTextPosition]);
+
     // Check if any face has a connected indicator (for lazy face mounting)
     const hasConnectedIndicators = geometry.some((_, idx) => isIndicatorConnected(idx));
 
@@ -1300,7 +1321,7 @@ const Sphere = React.memo(
           dodecahedron?.activeFace !== null && (
             <group ref={faceUIGroupRef} position={position} scale={scale}>
               <FaceUI
-                position={getFaceUIPosition(dodecahedron.activeFace)}
+                position={activeFaceUIPosition}
                 onColorChange={(color) => {
                   updateFaceProperty(
                     'faceColors',
@@ -1409,17 +1430,7 @@ const Sphere = React.memo(
         {dodecahedron?.showFaceTextStyleMenu &&
           dodecahedron?.activeFaceText !== null && (
             <TextStyleUI
-              position={(() => {
-                const { position } = getFaceTextPosition(
-                  dodecahedron.activeFaceText
-                );
-                // Apply offset in world space, not in scaled space
-                return [
-                  position[0],
-                  position[1] + 2 * (1 / (dodecahedron?.scale?.[1] || 1)),
-                  position[2],
-                ];
-              })()}
+              position={faceTextStyleUIPosition}
               followTarget={contentRef}
               onStyleChange={handleFaceTextStyleChange}
               onClose={() => setDodecahedronShowFaceTextStyleMenu(id, false)}

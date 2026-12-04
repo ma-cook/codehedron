@@ -1487,8 +1487,21 @@ const Plane = ({
       textSprite: [0, 0, zOffset],
       textInput: [0, 3 / currentScale[1], zOffset + 2],
       headerText: [0, baseHeight + 4 / currentScale[1], zOffset], // Use division like cube - inside scaled group
+      // Static position like cube, just above face text
+      textStyleUI: [0, 2, 1],
+      // World-space position for the header input (rendered outside the
+      // main group)
+      headerInput: [
+        position[0],
+        position[1] + (10 * (plane?.scale?.[1] || 1)) / 2 + 4,
+        position[2],
+      ],
     };
-  }, [plane?.scale, scale]);
+  }, [plane?.scale, scale, position]);
+
+  // Stable face object so FaceUI's React.memo (face === comparator) holds —
+  // an inline object literal defeated it on every render.
+  const faceUIFace = useMemo(() => ({ id: `plane-${id}` }), [id]);
 
   const indicatorPosition = useMemo(() => [0, -size - 1, 0], [size]);
   const meshMaterial = useMemo(() => {
@@ -1783,7 +1796,7 @@ const Plane = ({
             viewerCount={viewerCount}
             onPinToggle={handlePinToggle}
             isPinned={isPinned}
-            face={{ id: `plane-${id}` }}
+            face={faceUIFace}
           />
         )}{' '}
         {showTextInput && (
@@ -1796,7 +1809,7 @@ const Plane = ({
         )}{' '}
         {showTextStyleUI && (
           <TextStyleUI
-            position={[0, 2, 1]} // Static position like cube, just above face text
+            position={uiPositions.textStyleUI}
             followTarget={null} // Disable follow target for planes
             onStyleChange={handleTextStyleChange}
             onClose={closeAllUIs}
@@ -1806,11 +1819,7 @@ const Plane = ({
       {/* Header input positioned outside the main group */}
       {showHeader && (
         <HeaderInput
-          position={[
-            position[0],
-            position[1] + (10 * (plane?.scale?.[1] || 1)) / 2 + 4,
-            position[2],
-          ]}
+          position={uiPositions.headerInput}
           onTextSubmit={handleHeaderSubmit}
           inputId={`plane-${id}-header`}
           followTarget={contentRef}

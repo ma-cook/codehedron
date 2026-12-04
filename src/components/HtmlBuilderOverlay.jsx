@@ -17,7 +17,7 @@
 // lands in a later stage.
 // ---------------------------------------------------------------------------
 
-import React, {
+import {
   memo,
   useCallback,
   useEffect,
@@ -748,7 +748,7 @@ const HtmlBuilderOverlay = () => {
         notify('No builder elements found in that HTML', { type: 'warning' });
       }
     },
-    [] // eslint-disable-line react-hooks/exhaustive-deps
+    [],
   );
 
   // Code textarea change handler. Reads/writes through codeValueRef so this

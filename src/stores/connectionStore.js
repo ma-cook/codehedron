@@ -5,6 +5,14 @@ import useSpaceManagerStore from './spaceManagerStore';
 // Stable empty array for components with no connections — prevents re-renders from shallow equality
 const EMPTY_CONNECTIONS = [];
 
+// Stable default LineUI menu state — a fresh object literal here would make
+// every getLineUIMenuState selector result look "changed" on each store write.
+const EMPTY_MENU_STATE = {
+  showLineStyles: false,
+  showArrowDropdown: false,
+  currentLineStyle: 'straight',
+};
+
 // Build a Map<objectId, Connection[]> index for O(1) lookups by components.
 // Covers all objectId fallback chains used by Cube, Dodecahedron, Tetrahedron, Plane, TextObject.
 function _buildConnectionsByObjectId(connections) {
@@ -807,13 +815,7 @@ const useConnectionStore = create((set, get) => ({
 
   getLineUIMenuState: (connectionId) => {
     const state = get();
-    return (
-      state.lineUIMenuState[connectionId] || {
-        showLineStyles: false,
-        showArrowDropdown: false,
-        currentLineStyle: 'straight',
-      }
-    );
+    return state.lineUIMenuState[connectionId] || EMPTY_MENU_STATE;
   },
 
   // Getters

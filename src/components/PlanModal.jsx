@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import usePlanStore from '../stores/planStore';
 import usePlanRunStore from '../stores/planRunStore';
 import { startPlanRun, stopPlanRun } from '../services/planRunService';
@@ -27,7 +27,7 @@ const PLAN_DEFAULT_LAYOUT = { x: 8, y: 64, width: 380, height: 480 };
 const EMPTY_TASKS = [];
 const EMPTY_WIN = { ...PLAN_DEFAULT_LAYOUT, zIndex: 1800 };
 
-export default function PlanModal({ onEnsureWorkers }) {
+function PlanModal({ onEnsureWorkers }) {
   const openPlanWindows = usePlanStore((s) => s.openPlanWindows);
   const closeAllPlanWindows = usePlanStore((s) => s.closeAllPlanWindows);
 
@@ -51,10 +51,8 @@ function PlanWindow({ planId, onEnsureWorkers }) {
   const tasks = usePlanStore((s) => s.tasksByPlan[planId] || EMPTY_TASKS);
   const win = usePlanStore((s) => s.planWindows[planId] || EMPTY_WIN);
   const view = usePlanStore((s) => s.viewByPlan[planId] || 'todo');
-  const isLoading = usePlanStore((s) => s.isLoading);
   const run = usePlanRunStore((s) => s.runs[planId]);
 
-  const setPlanView = usePlanStore((s) => s.setPlanView);
   const setPlanWindowLayout = usePlanStore((s) => s.setPlanWindowLayout);
   const togglePlanWindowExpanded = usePlanStore((s) => s.togglePlanWindowExpanded);
   const closePlanWindow = usePlanStore((s) => s.closePlanWindow);
@@ -245,21 +243,32 @@ function PlanWindow({ planId, onEnsureWorkers }) {
 
   // ── Derived view data ─────────────────────────────────────────────────────
 
-  const filteredTasks = tasks.filter((t) => {
-    if (view === 'active') {
-      return t.status === 'working_on' || t.status === 'to_review';
+  // Memoized so drag/resize frames (win-only updates) hand PlanWindowBody
+  // stable references and skip re-rendering the tabs + task list.
+  const { filteredTasks, todoCount, activeCount, completedCount } = useMemo(() => {
+    const filtered = tasks.filter((t) => {
+      if (view === 'active') {
+        return t.status === 'working_on' || t.status === 'to_review';
+      }
+      return t.status === view;
+    });
+    let todo = 0;
+    let active = 0;
+    let completed = 0;
+    for (const t of tasks) {
+      if (t.status === 'todo') todo += 1;
+      else if (t.status === 'working_on' || t.status === 'to_review') active += 1;
+      else if (t.status === 'completed') completed += 1;
     }
-    return t.status === view;
-  });
-  const todoCount = tasks.filter((t) => t.status === 'todo').length;
-  const activeCount = tasks.filter(
-    (t) => t.status === 'working_on' || t.status === 'to_review'
-  ).length;
-  const completedCount = tasks.filter((t) => t.status === 'completed').length;
+    return {
+      filteredTasks: filtered,
+      todoCount: todo,
+      activeCount: active,
+      completedCount: completed,
+    };
+  }, [tasks, view]);
 
   const runActive = run ? ACTIVE_RUN_STATUSES.includes(run.status) : false;
-  const runError = run?.error || null;
-  const mergeError = run?.mergeError || null;
   const canPlay = !!plan && !runActive;
 
   return (
@@ -337,6 +346,53 @@ function PlanWindow({ planId, onEnsureWorkers }) {
         </button>
       </div>
 
+      <PlanWindowBody
+        planId={planId}
+        view={view}
+        filteredTasks={filteredTasks}
+        todoCount={todoCount}
+        activeCount={activeCount}
+        completedCount={completedCount}
+      />
+
+      {!isExpanded && (
+        <>
+          <div className="plan-panel-resize-handle plan-panel-resize-left" onMouseDown={(e) => handleResizeStart('left', e)} />
+          <div className="plan-panel-resize-handle plan-panel-resize-right" onMouseDown={(e) => handleResizeStart('right', e)} />
+          <div className="plan-panel-resize-handle plan-panel-resize-bottom" onMouseDown={(e) => handleResizeStart('bottom', e)} />
+          <div className="plan-panel-resize-handle plan-panel-resize-corner" onMouseDown={(e) => handleResizeStart('corner', e)} />
+        </>
+      )}
+    </div>
+  );
+}
+
+// Tabs + run status + task list. Memoized so a drag/resize frame (a win-only
+// update) re-renders just the small frame element above; the body keeps its
+// own subscriptions for the slices it renders (per-plan loading gate, plan
+// presence, run status) and bails out while the derived props stay
+// referentially stable.
+const PlanWindowBody = memo(function PlanWindowBody({
+  planId,
+  view,
+  filteredTasks,
+  todoCount,
+  activeCount,
+  completedCount,
+}) {
+  const plan = usePlanStore((s) => s.plans[planId] || null);
+  // Per-plan gate on the space-wide refresh flag: a global isLoading flip
+  // only re-renders windows whose plan actually shows the loading state.
+  const isLoading = usePlanStore((s) => s.isLoading && !!s.plans[planId]);
+  const run = usePlanRunStore((s) => s.runs[planId]);
+  const setPlanView = usePlanStore((s) => s.setPlanView);
+
+  const runActive = run ? ACTIVE_RUN_STATUSES.includes(run.status) : false;
+  const runError = run?.error || null;
+  const mergeError = run?.mergeError || null;
+
+  return (
+    <>
       {(runActive || runError) && (
         <div className={`plan-panel-run-status ${runError ? 'error' : ''}`}>
           {runError || RUN_LABELS[run?.status] || run?.status}
@@ -390,15 +446,10 @@ function PlanWindow({ planId, onEnsureWorkers }) {
           <PlanTaskRow key={task.id} task={task} />
         ))}
       </div>
-
-      {!isExpanded && (
-        <>
-          <div className="plan-panel-resize-handle plan-panel-resize-left" onMouseDown={(e) => handleResizeStart('left', e)} />
-          <div className="plan-panel-resize-handle plan-panel-resize-right" onMouseDown={(e) => handleResizeStart('right', e)} />
-          <div className="plan-panel-resize-handle plan-panel-resize-bottom" onMouseDown={(e) => handleResizeStart('bottom', e)} />
-          <div className="plan-panel-resize-handle plan-panel-resize-corner" onMouseDown={(e) => handleResizeStart('corner', e)} />
-        </>
-      )}
-    </div>
+    </>
   );
-}
+});
+
+// Memoized — the only prop (onEnsureWorkers) is a useCallback in the parent,
+// so unrelated parent re-renders skip re-mapping the window list.
+export default memo(PlanModal);

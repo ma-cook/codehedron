@@ -7,6 +7,9 @@ import * as THREE from 'three';
 import { useColorPickerStore } from '../stores';
 import { confirmDialog } from '../stores/dialogStore';
 
+// Pre-allocated Box3 to avoid per-frame GC pressure in useFrame
+const _headerTextBox3 = new THREE.Box3();
+
 // Add export to the TextStyleUIContent component
 export const TextStyleUIContent = ({
   onStyleChange,
@@ -367,6 +370,7 @@ const TextStyleUI = React.memo(
   ({ onStyleChange, position, followTarget, onClose }) => {
     const groupRef = useRef();
     const [distance, setDistance] = useState(50);
+    const distanceRef = useRef(null);
     const [isPositioned, setIsPositioned] = useState(false);
     useFrame(({ camera }) => {
       if (groupRef.current) {
@@ -389,8 +393,10 @@ const TextStyleUI = React.memo(
 
             let yOffset = 3; // Default offset
             if (headerText) {
-              const box = new THREE.Box3().setFromObject(headerText);
-              const height = box.max.y - box.min.y;
+              // Reuse the module-level Box3 (must recompute per frame while
+              // following, but no new allocation).
+              _headerTextBox3.setFromObject(headerText);
+              const height = _headerTextBox3.max.y - _headerTextBox3.min.y;
               yOffset = height + 3; // Add 3 units above the text's height
             }
 
@@ -409,7 +415,17 @@ const TextStyleUI = React.memo(
           const newDistance = camera.position.distanceTo(
             groupRef.current.position
           );
-          setDistance(newDistance);
+          // Throttle: only update distance state when it changes
+          // significantly (>10%) to avoid re-rendering the popup on every
+          // frame while orbiting/zooming (same pattern as TextObjectUI).
+          const lastDistance = distanceRef.current;
+          if (
+            lastDistance === null ||
+            Math.abs(newDistance - lastDistance) / lastDistance > 0.1
+          ) {
+            distanceRef.current = newDistance;
+            setDistance(newDistance);
+          }
 
           // Mark as positioned after first frame
           if (!isPositioned) {

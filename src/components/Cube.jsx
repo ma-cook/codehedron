@@ -498,6 +498,9 @@ const Cube = ({
       headerInput: [0, CUBE_SIZE + 5 / currentScale[1], uiOffset],
       headerText: [0, CUBE_SIZE + 5 / currentScale[1], uiOffset],
       textStyleUI: [0, CUBE_SIZE + 7 / currentScale[1], uiOffset],
+      // Position for the header-text TextStyleUI (inside the inverse-scaled
+      // header group) — hoisted so its array identity is stable.
+      headerTextStyleUI: [0, 2 / currentScale[1], 0],
     };
   }, [cube?.scale, scale]);
   // Determine if an indicator should be shown
@@ -1509,7 +1512,7 @@ const Cube = ({
             />
             {cube?.showHeaderTextStyleUI && (
               <TextStyleUI
-                position={[0, 2 / (cube?.scale || scale)[1], 0]}
+                position={getUIPositions.headerTextStyleUI}
                 followTarget={null}
                 onStyleChange={handleStyleChange}
                 onClose={() => {

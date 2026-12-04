@@ -107,6 +107,28 @@ function persistWindowLayouts(spaceId, planWindows) {
   } catch { /* ignore */ }
 }
 
+// Debounced trailing persist for the drag/resize path — setPlanWindowLayout
+// commits once per rAF frame during a gesture, so the (non-critical)
+// localStorage write is coalesced into a single write ~300ms after the last
+// layout change. One-shot callers (open/expand) keep persisting directly,
+// and any later interaction re-persists the full layout anyway.
+const LAYOUT_PERSIST_DELAY_MS = 300;
+const layoutPersistTimers = new Map();
+
+function scheduleWindowLayoutPersist(spaceId) {
+  if (!spaceId) return;
+  const existing = layoutPersistTimers.get(spaceId);
+  if (existing) clearTimeout(existing);
+  layoutPersistTimers.set(spaceId, setTimeout(() => {
+    layoutPersistTimers.delete(spaceId);
+    // Read fresh state at fire time so synchronous writes that landed in
+    // the meantime aren't clobbered; skip if the space has since switched.
+    if (usePlanStore.getState().spaceId === spaceId) {
+      persistWindowLayouts(spaceId, usePlanStore.getState().planWindows);
+    }
+  }, LAYOUT_PERSIST_DELAY_MS));
+}
+
 function normalizePlan(row) {
   if (!row) return null;
   return {
@@ -464,6 +486,8 @@ const usePlanStore = create((set, get) => ({
     }));
   },
 
+  // Layout state stays immediate; the localStorage persist is debounced
+  // (see scheduleWindowLayoutPersist) so drags don't stringify per frame.
   setPlanWindowLayout: (planId, layout) => {
     if (!planId || !layout) return;
     set((state) => {
@@ -472,7 +496,7 @@ const usePlanStore = create((set, get) => ({
         ...state.planWindows,
         [planId]: { ...state.planWindows[planId], ...layout },
       };
-      persistWindowLayouts(state.spaceId, planWindows);
+      scheduleWindowLayoutPersist(state.spaceId);
       return { planWindows };
     });
   },

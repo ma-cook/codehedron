@@ -1,8 +1,8 @@
-import { useEffect, useCallback, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import useCodeStore from '../stores/codeStore';
 import useConnectionStore from '../stores/connectionStore';
 import useLlmEditActivityStore from '../stores/llmEditActivityStore';
-import { useObjectsStore } from '../stores';
+import { useObjectsStore, getObjectById } from '../stores';
 import {
   getCodeForObject,
   resolveCodeInfo,
@@ -41,6 +41,10 @@ const DEFAULT_WINDOW_LAYOUT = {
   width: SPACE_CHAT_DEFAULT_WIDTH,
   height: SPACE_CHAT_DEFAULT_HEIGHT,
 };
+
+// Keystrokes are folded into `draft` at this cadence: reading innerText forces
+// a layout pass and serializes the whole file, so it must not run per keystroke.
+const EDITOR_INPUT_DEBOUNCE_MS = 200;
 
 // ── Follow-mode code highlighting ─────────────────────────────────────────────
 // While the camera follows a connection, the code windows for that connection's
@@ -177,7 +181,7 @@ function findRelationshipLines(code, tokens, ownNames, exactRange) {
   return { lines: firstNonEmpty >= 0 ? [firstNonEmpty] : [], mode: 'fallback' };
 }
 
-const CodeWindow = ({ windowId, objectId, zIndex, repo, commitSha }) => {
+const CodeWindow = memo(function CodeWindow({ windowId, objectId, zIndex, repo, commitSha }) {
   const layout = useCodeStore((s) => s.codeWindowLayouts?.[windowId]);
   const setCodeWindowLayout = useCodeStore((s) => s.setCodeWindowLayout);
   const closeCodeWindow = useCodeStore((s) => s.closeCodeWindow);
@@ -188,123 +192,115 @@ const CodeWindow = ({ windowId, objectId, zIndex, repo, commitSha }) => {
   const currentLayoutRef = useRef(currentLayout);
   currentLayoutRef.current = currentLayout;
 
-  const [dragging, setDragging] = useState(null);
-  const [resizing, setResizing] = useState(null);
+  // Drag/resize gestures track the live layout in a ref and paint it straight
+  // onto the window element; the store gets a single setCodeWindowLayout commit
+  // on release instead of a write (and app-wide subscriber re-render) per
+  // mousemove. React's style diffing ignores values it did not change, so the
+  // direct mutations survive any re-render mid-gesture.
+  const windowRef = useRef(null);
+  const gestureRef = useRef(null);
 
-  useEffect(() => {
-    if (!dragging) return;
-    const handleMove = (e) => {
-      const cl = currentLayoutRef.current;
-      const dx = e.clientX - dragging.startX;
-      const dy = e.clientY - dragging.startY;
-      const minX = CHAT_BOUNDS_LEFT;
-      const minY = CHAT_BOUNDS_TOP;
-      const maxX = Math.max(minX, window.innerWidth - CHAT_BOUNDS_MARGIN - cl.width);
-      const maxY = Math.max(minY, window.innerHeight - CHAT_BOUNDS_MARGIN - cl.height);
-      setCodeWindowLayout(windowId, {
-        ...cl,
-        x: Math.min(maxX, Math.max(minX, dragging.startLeft + dx)),
-        y: Math.min(maxY, Math.max(minY, dragging.startTop + dy)),
-      });
+  // A gesture cut short by unmount (window closed mid-drag) must still detach
+  // its document listeners.
+  useEffect(() => () => {
+    gestureRef.current?.detach();
+    gestureRef.current = null;
+  }, []);
+
+  const beginGesture = useCallback((mode, edge, e) => {
+    e.preventDefault();
+    const start = { ...currentLayoutRef.current };
+    const startX = e.clientX;
+    const startY = e.clientY;
+    let next = start;
+
+    const applyToElement = (layout) => {
+      const el = windowRef.current;
+      if (!el) return;
+      el.style.left = `${layout.x}px`;
+      el.style.top = `${layout.y}px`;
+      el.style.width = `${layout.width}px`;
+      el.style.height = `${layout.height}px`;
     };
-    const handleUp = () => setDragging(null);
-    document.addEventListener('mousemove', handleMove);
-    document.addEventListener('mouseup', handleUp);
-    return () => {
+
+    const handleMove = (ev) => {
+      const dx = ev.clientX - startX;
+      const dy = ev.clientY - startY;
+      if (mode === 'drag') {
+        const minX = CHAT_BOUNDS_LEFT;
+        const minY = CHAT_BOUNDS_TOP;
+        const maxX = Math.max(minX, window.innerWidth - CHAT_BOUNDS_MARGIN - next.width);
+        const maxY = Math.max(minY, window.innerHeight - CHAT_BOUNDS_MARGIN - next.height);
+        next = {
+          ...next,
+          x: Math.min(maxX, Math.max(minX, start.x + dx)),
+          y: Math.min(maxY, Math.max(minY, start.y + dy)),
+        };
+      } else {
+        const candidate = { ...next };
+        const maxW = Math.max(SPACE_CHAT_MIN_WIDTH, window.innerWidth - CHAT_BOUNDS_MARGIN - next.x);
+        const maxH = Math.max(SPACE_CHAT_MIN_HEIGHT, window.innerHeight - CHAT_BOUNDS_MARGIN - next.y);
+        if (edge === 'right' || edge === 'corner') {
+          candidate.width = Math.min(maxW, Math.max(SPACE_CHAT_MIN_WIDTH, start.width + dx));
+        }
+        if (edge === 'left') {
+          const maxNewX = start.x + start.width - SPACE_CHAT_MIN_WIDTH;
+          const newX = Math.min(maxNewX, Math.max(CHAT_BOUNDS_LEFT, start.x + dx));
+          candidate.x = newX;
+          candidate.width = start.x + start.width - newX;
+        }
+        if (edge === 'bottom' || edge === 'corner') {
+          candidate.height = Math.min(maxH, Math.max(SPACE_CHAT_MIN_HEIGHT, start.height + dy));
+        }
+        next = candidate;
+      }
+      applyToElement(next);
+    };
+
+    const finish = () => {
+      if (!gestureRef.current) return;
+      gestureRef.current = null;
       document.removeEventListener('mousemove', handleMove);
-      document.removeEventListener('mouseup', handleUp);
-    };
-  }, [dragging, setCodeWindowLayout, windowId]);
-
-  useEffect(() => {
-    if (!resizing) return;
-    const handleMove = (e) => {
-      const cl = currentLayoutRef.current;
-      const dx = e.clientX - resizing.startX;
-      const dy = e.clientY - resizing.startY;
-      const next = { ...cl };
-      const maxW = Math.max(SPACE_CHAT_MIN_WIDTH, window.innerWidth - CHAT_BOUNDS_MARGIN - cl.x);
-      const maxH = Math.max(SPACE_CHAT_MIN_HEIGHT, window.innerHeight - CHAT_BOUNDS_MARGIN - cl.y);
-      if (resizing.edge === 'right' || resizing.edge === 'corner') {
-        next.width = Math.min(maxW, Math.max(SPACE_CHAT_MIN_WIDTH, resizing.startWidth + dx));
-      }
-      if (resizing.edge === 'left') {
-        const maxNewX = resizing.startLeft + resizing.startWidth - SPACE_CHAT_MIN_WIDTH;
-        const newX = Math.min(maxNewX, Math.max(CHAT_BOUNDS_LEFT, resizing.startLeft + dx));
-        next.x = newX;
-        next.width = resizing.startLeft + resizing.startWidth - newX;
-      }
-      if (resizing.edge === 'bottom' || resizing.edge === 'corner') {
-        next.height = Math.min(maxH, Math.max(SPACE_CHAT_MIN_HEIGHT, resizing.startHeight + dy));
-      }
+      document.removeEventListener('mouseup', finish);
+      document.removeEventListener('pointercancel', finish);
       setCodeWindowLayout(windowId, next);
     };
-    const handleUp = () => setResizing(null);
-    document.addEventListener('mousemove', handleMove);
-    document.addEventListener('mouseup', handleUp);
-    return () => {
-      document.removeEventListener('mousemove', handleMove);
-      document.removeEventListener('mouseup', handleUp);
+
+    gestureRef.current = {
+      detach: () => {
+        document.removeEventListener('mousemove', handleMove);
+        document.removeEventListener('mouseup', finish);
+        document.removeEventListener('pointercancel', finish);
+      },
     };
-  }, [resizing, setCodeWindowLayout, windowId]);
 
-  const handleResizeStart = (edge, e) => {
-    e.preventDefault();
+    document.addEventListener('mousemove', handleMove);
+    document.addEventListener('mouseup', finish);
+    document.addEventListener('pointercancel', finish);
+  }, [setCodeWindowLayout, windowId]);
+
+  const handleResizeStart = useCallback((edge, e) => {
     e.stopPropagation();
-    setResizing({
-      edge,
-      startX: e.clientX,
-      startY: e.clientY,
-      startWidth: currentLayout.width,
-      startHeight: currentLayout.height,
-      startLeft: currentLayout.x,
-    });
-  };
+    beginGesture('resize', edge, e);
+  }, [beginGesture]);
 
-  const handleDragStart = (e) => {
+  const handleDragStart = useCallback((e) => {
     if (e.target.closest('button')) return;
-    e.preventDefault();
-    setDragging({
-      startX: e.clientX,
-      startY: e.clientY,
-      startLeft: currentLayout.x,
-      startTop: currentLayout.y,
-    });
-  };
+    beginGesture('drag', null, e);
+  }, [beginGesture]);
 
+  // O(1) index lookup (objectsStore's cached getObjectById selector): stable
+  // object reference between writes, no O(N) find per store change.
   const objectData = useObjectsStore(
-    useCallback(
-      (state) => state.objects?.find((o) => o.id === objectId) || null,
-      [objectId]
-    )
+    useCallback((state) => getObjectById(state, objectId) || null, [objectId])
   );
 
-  const repoFileContents = useCodeStore((s) => s.repoFileContents);
   const [loadAttempt, setLoadAttempt] = useState(0);
   const [loadState, setLoadState] = useState({ loading: false, error: null });
 
   const codeInfo = resolveCodeInfo(objectData);
   const filePath = codeInfo.filePath || '';
   const code = getCodeForObject(objectData);
-
-  useEffect(() => {
-    if (!objectData || code != null || !filePath) {
-      setLoadState({ loading: false, error: null });
-      return;
-    }
-    let active = true;
-    setLoadState({ loading: true, error: null });
-    ensureObjectCodeAvailable(objectData, { repo, commitSha })
-      .then(() => {
-        if (active) setLoadState({ loading: false, error: null });
-      })
-      .catch((err) => {
-        if (active) setLoadState({ loading: false, error: err?.message || 'Failed to load code' });
-      });
-    return () => {
-      active = false;
-    };
-  }, [objectData, code, filePath, repo, commitSha, loadAttempt, repoFileContents]);
 
   const language = objectData?.metadata?.language || getLanguage(filePath);
   const title =
@@ -314,10 +310,17 @@ const CodeWindow = ({ windowId, objectId, zIndex, repo, commitSha }) => {
     'Code';
   const showLoading = code == null && !!filePath && !loadState.error;
 
-  const pendingChanges = useCodeStore((s) => s.pendingChanges);
-  const pendingChange = filePath
-    ? pendingChanges.find((change) => change.filePath === filePath)
-    : null;
+  // Only this window's own pending change, not the whole array: upserts
+  // replace exactly one entry, so every other file's window keeps its
+  // reference (and skips the re-render).
+  const pendingChange = useCodeStore(
+    useCallback(
+      (s) => (filePath
+        ? s.pendingChanges.find((change) => change.filePath === filePath) || null
+        : null),
+      [filePath]
+    )
+  );
   const pendingDisplay = pendingChange?.codeObjectId != null
     && String(pendingChange.codeObjectId) === String(objectId)
     && typeof pendingChange.proposed === 'string'
@@ -333,42 +336,90 @@ const CodeWindow = ({ windowId, objectId, zIndex, repo, commitSha }) => {
   // fall through to the informative empty state instead.
   const hasDisplayedCode = typeof displayedCode === 'string' && displayedCode.trim().length > 0;
 
+  // The whole-repo repoFileContents map is not subscribed here — it churns on
+  // every cached fetch and drags the map through each render. The ensure*
+  // services read it live via useCodeStore.getState(), and the effect is keyed
+  // on displayedCode, the only thing that decides whether a fetch is needed;
+  // resolving one flips loadState, which re-renders and re-runs this effect.
+  useEffect(() => {
+    if (!objectData || displayedCode != null || !filePath) {
+      setLoadState({ loading: false, error: null });
+      return;
+    }
+    let active = true;
+    setLoadState({ loading: true, error: null });
+    ensureObjectCodeAvailable(objectData, { repo, commitSha })
+      .then(() => {
+        if (active) setLoadState({ loading: false, error: null });
+      })
+      .catch((err) => {
+        if (active) setLoadState({ loading: false, error: err?.message || 'Failed to load code' });
+      });
+    return () => {
+      active = false;
+    };
+  }, [objectData, displayedCode, filePath, repo, commitSha, loadAttempt]);
+
   // ── Follow-mode highlighting ────────────────────────────────────────────
   const followActiveConnectionId = useCodeStore((s) => s.followActiveConnectionId);
-  const editedCodeFiles = useCodeStore((s) => s.editedCodeFiles);
-  const llmActiveFiles = useLlmEditActivityStore((s) => s.activeFiles);
-  const connections = useConnectionStore((s) => s.connections);
 
-  const normalizedFilePath = (filePath || '').replace(/^\.\//, '').replace(/\\/g, '/');
+  // Keyed boolean selectors: the editedCodeFiles Set and the activeFiles Map
+  // churn identity on every edit anywhere; only this file's membership (a
+  // primitive) is needed here.
+  const normalizedFilePath = useMemo(
+    () => (filePath || '').replace(/^\.\//, '').replace(/\\/g, '/'),
+    [filePath]
+  );
+  const fileEdited = useCodeStore(
+    useCallback(
+      (s) => !!normalizedFilePath && s.editedCodeFiles.has(normalizedFilePath),
+      [normalizedFilePath]
+    )
+  );
+  const llmEditingFile = useLlmEditActivityStore(
+    useCallback(
+      (s) => !!normalizedFilePath
+        && (s.activeFiles.has(filePath) || s.activeFiles.has(normalizedFilePath)),
+      [filePath, normalizedFilePath]
+    )
+  );
+
+  // The single followed connection instead of the whole connections array —
+  // any connection write re-rendered every open window. The active id lives
+  // in codeStore, so the connectionStore selector is keyed on it.
+  const followedConnection = useConnectionStore(
+    useCallback(
+      (s) => (followActiveConnectionId == null
+        ? null
+        : s.connections.find(
+          (c) => String(c.id) === String(followActiveConnectionId)
+        ) || null),
+      [followActiveConnectionId]
+    )
+  );
+
   // Highlight line numbers come from the last scan, so any object whose source
   // changed (manual save or AI edit) is excluded until a rescan regenerates the
   // diagram.
-  const codeChanged =
-    Boolean(pendingChange) ||
-    (!!normalizedFilePath && (
-      (editedCodeFiles && editedCodeFiles.has(normalizedFilePath)) ||
-      (llmActiveFiles && (llmActiveFiles.has(filePath) || llmActiveFiles.has(normalizedFilePath)))
-    ));
+  const codeChanged = Boolean(pendingChange) || fileEdited || llmEditingFile;
 
   const highlight = useMemo(() => {
     if (codeChanged) return null;
-    if (!followActiveConnectionId || !objectData) return null;
+    if (!followedConnection || !objectData) return null;
     if (typeof displayedCode !== 'string' || displayedCode.length === 0) return null;
 
-    const connection = (connections || []).find(
-      (candidate) => String(candidate.id) === String(followActiveConnectionId)
-    );
-    if (!connection) return null;
-
-    const endpointIds = getEndpointIds(connection);
+    const endpointIds = getEndpointIds(followedConnection);
     const isSource = endpointIds.source === String(objectId);
     const isDestination = endpointIds.target === String(objectId);
     if (!isSource && !isDestination) return null;
 
-    const md = connection.merfolkData || {};
+    const md = followedConnection.merfolkData || {};
     const direction = isSource ? 'source' : 'destination';
+    // Live read at compute time: objects is deliberately not a subscription,
+    // so the memo recomputes only when the followed connection or this file's
+    // code changes — and sees the freshest objects whenever it does.
     const objects = useObjectsStore.getState().objects || [];
-    const { tokens, ownNames } = collectRelationshipTokens(connection, objectData, isSource, objects);
+    const { tokens, ownNames } = collectRelationshipTokens(followedConnection, objectData, isSource, objects);
 
     // Exact per-endpoint ranges when a scan provides them (no current scan does;
     // kept so richer scan metadata activates without further changes).
@@ -388,7 +439,7 @@ const CodeWindow = ({ windowId, objectId, zIndex, repo, commitSha }) => {
     const result = findRelationshipLines(displayedCode, tokens, ownNames, exactRange);
     if (!result.lines.length) return null;
     return { direction, lines: new Set(result.lines), mode: result.mode };
-  }, [codeChanged, followActiveConnectionId, objectData, displayedCode, connections, objectId, filePath, codeInfo.startLine]);
+  }, [codeChanged, followedConnection, objectData, displayedCode, objectId, filePath, codeInfo.startLine]);
 
   const highlightStyle = highlight?.direction === 'source' ? SOURCE_LINE_STYLE : DESTINATION_LINE_STYLE;
 
@@ -417,6 +468,18 @@ const CodeWindow = ({ windowId, objectId, zIndex, repo, commitSha }) => {
   const [savedDraft, setSavedDraft] = useState('');
   const [saveError, setSaveError] = useState(null);
   const [saving, setSaving] = useState(false);
+  // Typing flips this cheap flag immediately (footer visibility, keeping the
+  // editor mounted over the highlight view); the expensive innerText read that
+  // backs `draft` is debounced below.
+  const [localDirty, setLocalDirty] = useState(false);
+  const savedDraftRef = useRef(savedDraft);
+  savedDraftRef.current = savedDraft;
+  const draftTimerRef = useRef(null);
+
+  // Drop any pending debounce when the window goes away.
+  useEffect(() => () => {
+    if (draftTimerRef.current != null) clearTimeout(draftTimerRef.current);
+  }, []);
 
   useEffect(() => {
     if (typeof displayedCode !== 'string') return;
@@ -427,14 +490,44 @@ const CodeWindow = ({ windowId, objectId, zIndex, repo, commitSha }) => {
     setDraft(displayedCode);
     setSavedDraft(displayedCode);
     setSaveError(null);
+    // Keystrokes still sitting in the debounce window keep the editor dirty.
+    setLocalDirty(draftTimerRef.current != null);
   }, [displayedCode, draft, savedDraft]);
 
-  const handleEditorInput = useCallback(() => {
+  const flushEditorDraft = useCallback(() => {
     const el = editorRef.current;
-    if (!el) return;
-    setDraft(el.innerText);
-    setSaveError((prev) => (prev ? null : prev));
+    if (!el) return null;
+    if (draftTimerRef.current != null) {
+      clearTimeout(draftTimerRef.current);
+      draftTimerRef.current = null;
+    }
+    const text = el.innerText;
+    setDraft(text);
+    if (text === savedDraftRef.current) setLocalDirty(false);
+    return text;
   }, []);
+
+  // Reading innerText forces a layout pass and serializes the whole file, so
+  // the draft state update is debounced instead of running per keystroke.
+  const handleEditorInput = useCallback(() => {
+    if (!editorRef.current) return;
+    setLocalDirty(true);
+    setSaveError((prev) => (prev ? null : prev));
+    if (draftTimerRef.current != null) clearTimeout(draftTimerRef.current);
+    draftTimerRef.current = setTimeout(() => {
+      draftTimerRef.current = null;
+      const el = editorRef.current;
+      if (!el) return;
+      const text = el.innerText;
+      setDraft(text);
+      if (text === savedDraftRef.current) setLocalDirty(false);
+    }, EDITOR_INPUT_DEBOUNCE_MS);
+  }, []);
+
+  const handleEditorBlur = useCallback(() => {
+    // Commit any keystrokes still pending in the debounce window.
+    if (draftTimerRef.current != null) flushEditorDraft();
+  }, [flushEditorDraft]);
 
   const handleEditorKeyDown = useCallback((e) => {
     // Tab indents (two spaces) instead of moving focus out of the editor.
@@ -486,7 +579,8 @@ const CodeWindow = ({ windowId, objectId, zIndex, repo, commitSha }) => {
   }, [handleEditorInput]);
 
   const canEdit = !!filePath && typeof displayedCode === 'string';
-  const isDirty = canEdit && draft !== savedDraft;
+  // localDirty covers the debounce window where `draft` has not caught up yet.
+  const isDirty = canEdit && (localDirty || draft !== savedDraft);
 
   // While following a connection, swap the editable editor for a read-only
   // highlighted view. Unsaved edits keep the editor so nothing is hidden.
@@ -511,6 +605,9 @@ const CodeWindow = ({ windowId, objectId, zIndex, repo, commitSha }) => {
   const handleSave = useCallback(async () => {
     if (!canEdit || !isDirty) return;
 
+    // Fold keystrokes still sitting in the debounce window into the save.
+    const latestDraft = flushEditorDraft() ?? draft;
+
     setSaving(true);
     setSaveError(null);
     try {
@@ -527,7 +624,7 @@ const CodeWindow = ({ windowId, objectId, zIndex, repo, commitSha }) => {
         if (!treeKnown) {
           throw new Error('Unable to load the full file for review.');
         }
-        proposed = draft;
+        proposed = latestDraft;
       } else {
         if (typeof base !== 'string') {
           throw new Error('Unable to load the full file for review.');
@@ -535,7 +632,7 @@ const CodeWindow = ({ windowId, objectId, zIndex, repo, commitSha }) => {
         proposed = buildEditedFullFile({
           fullContent: base,
           displayedContent: savedDraft,
-          editedContent: draft,
+          editedContent: latestDraft,
           startLine: codeInfo.startLine,
           endLine: codeInfo.endLine,
         });
@@ -549,7 +646,7 @@ const CodeWindow = ({ windowId, objectId, zIndex, repo, commitSha }) => {
         ? Number(codeInfo.startLine)
         : undefined;
       const displayEndLine = displayStartLine != null
-        ? displayStartLine + draft.split('\n').length - 1
+        ? displayStartLine + latestDraft.split('\n').length - 1
         : undefined;
       state.upsertPendingChange({
         filePath,
@@ -563,13 +660,14 @@ const CodeWindow = ({ windowId, objectId, zIndex, repo, commitSha }) => {
         displayStartLine,
         displayEndLine,
       });
-      setSavedDraft(draft);
+      setSavedDraft(latestDraft);
+      setLocalDirty(false);
     } catch (err) {
       setSaveError(err?.message || 'Failed to save edit.');
     } finally {
       setSaving(false);
     }
-  }, [canEdit, isDirty, filePath, repo, commitSha, savedDraft, draft, codeInfo.startLine, codeInfo.endLine, objectId]);
+  }, [canEdit, isDirty, filePath, repo, commitSha, savedDraft, draft, codeInfo.startLine, codeInfo.endLine, objectId, flushEditorDraft]);
 
   // A window whose object is not in the store is a phantom (deleted / never
   // loaded). Painting it produces a headerless-looking black panel stacked
@@ -578,6 +676,7 @@ const CodeWindow = ({ windowId, objectId, zIndex, repo, commitSha }) => {
 
   return (
     <div
+      ref={windowRef}
       className="space-chat-window code-window"
       onClick={(e) => e.stopPropagation()}
       style={{
@@ -642,6 +741,7 @@ const CodeWindow = ({ windowId, objectId, zIndex, repo, commitSha }) => {
             onInput={handleEditorInput}
             onKeyDown={handleEditorKeyDown}
             onPaste={handleEditorPaste}
+            onBlur={handleEditorBlur}
             style={filePath ? undefined : { cursor: 'default' }}
           />
         ) : showLoading ? (
@@ -689,7 +789,7 @@ const CodeWindow = ({ windowId, objectId, zIndex, repo, commitSha }) => {
       )}
     </div>
   );
-};
+});
 
 /**
  * Renders the popup code-viewer windows. Each window is a SpaceChat-style
@@ -720,6 +820,12 @@ const CodeWorkspace = ({ repo, commitSha }) => {
     if (visibleWindows.length === 0) return;
     const handleKeyDown = (e) => {
       if (e.key === 'Escape') {
+        // Ignore Escape while editing inside a code window's own editor —
+        // closing the window now would throw the draft away.
+        if (e.target instanceof Element
+          && e.target.closest('.code-window [contenteditable="true"], .code-window input, .code-window textarea')) {
+          return;
+        }
         const last = visibleWindows[visibleWindows.length - 1];
         if (last) closeCodeWindow(last.id);
       }

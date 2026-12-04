@@ -6,9 +6,7 @@
   left: 8px;
   right: 8px;
   height: 48px;
-  background: linear-gradient(180deg, rgba(22, 22, 26, 0.92), rgba(14, 14, 18, 0.92));
-  backdrop-filter: blur(8px);
-  -webkit-backdrop-filter: blur(8px);
+  background: linear-gradient(180deg, rgba(22, 22, 26, 1), rgba(14, 14, 18, 1));
   border: 1px solid rgba(255, 255, 255, 0.08);
   border-radius: 10px;
   box-shadow: 0 4px 18px rgba(0, 0, 0, 0.35);
@@ -296,9 +294,7 @@ body .top-bar + .menu-button-container {
     overflow-y: auto;
     overflow-x: hidden;
     padding: 8px;
-    background: rgba(22, 22, 26, 0.97);
-    backdrop-filter: blur(12px);
-    -webkit-backdrop-filter: blur(12px);
+    background: rgba(22, 22, 26, 1);
     border: 1px solid rgba(255, 255, 255, 0.1);
     border-radius: 10px;
     box-shadow: 0 8px 32px rgba(0, 0, 0, 0.5);
@@ -402,9 +398,7 @@ body .top-bar + .menu-button-container {
   min-width: 240px;
   max-height: 320px;
   overflow-y: auto;
-  background: rgba(22, 22, 26, 0.95);
-  backdrop-filter: blur(12px);
-  -webkit-backdrop-filter: blur(12px);
+  background: rgba(22, 22, 26, 1);
   border: 1px solid rgba(255, 255, 255, 0.1);
   border-radius: 8px;
   box-shadow: 0 8px 32px rgba(0, 0, 0, 0.5);
@@ -600,9 +594,7 @@ body .top-bar + .menu-button-container {
   top: 100%;
   right: 0;
   margin-top: 6px;
-  background: rgba(22, 22, 26, 0.96);
-  backdrop-filter: blur(12px);
-  -webkit-backdrop-filter: blur(12px);
+  background: rgba(22, 22, 26, 1);
   border: 1px solid rgba(255, 255, 255, 0.1);
   border-radius: 8px;
   box-shadow: 0 8px 32px rgba(0, 0, 0, 0.5);

@@ -1,5 +1,6 @@
 import { memo, useCallback, useEffect, useRef, useState } from 'react';
 import { useUIOverlayStore, useConnectionStore, useThemeStore } from '../../stores';
+import { notify } from '../../stores/dialogStore';
 import { setCellBoundariesVisible } from '../../stores/uiOverlayStore';
 import { screenRecorder } from '../../services/screenRecordingService';
 import { markdownDiagramService } from '../../services/markdownDiagramService';
@@ -57,7 +58,6 @@ const TopActionCluster = ({
   onSetRecording,
   isProcessingMarkdown,
   onSetProcessingMarkdown,
-  showConnectionsHint,
   is2DReady,
   viewMode,
   onToggleViewMode,
@@ -65,7 +65,6 @@ const TopActionCluster = ({
   onBackgroundScan,
   onDeleteAllCells,
   onSetAnalysisOpen,
-  onNotification,
   onDownloadMarkdown,
   onCreateObject,
   userHasManuallyToggledRef,
@@ -82,6 +81,12 @@ const TopActionCluster = ({
     const overlay = state.overlays['main'];
     return overlay ? overlay.cellBoundariesVisible : false;
   });
+  // Connections hint self-subscription: number selector (value-compared), so
+  // progressive connection loading re-renders only this small cluster.
+  const connectionCount = useConnectionStore((state) => state.connections.length);
+  const CONNECTION_RENDER_THRESHOLD = 100;
+  const showConnectionsHint =
+    connectionCount > CONNECTION_RENDER_THRESHOLD && !connectionsVisible;
 
   // Recording format prompt — purely local to the cluster.
   const [recordingFormatOpen, setRecordingFormatOpen] = useState(false);
@@ -168,25 +173,13 @@ const TopActionCluster = ({
             await result.savePromise;
           }
 
-          onNotification({
-            show: true,
-            message: `Successfully processed ${result.diagramCount} diagram(s) and created ${result.objectsCreated} 3D objects with ${result.connectionsCreated} connections!`,
-          });
-          setTimeout(() => onNotification({ show: false, message: '' }), 4000);
+          notify(`Successfully processed ${result.diagramCount} diagram(s) and created ${result.objectsCreated} 3D objects with ${result.connectionsCreated} connections!`, { duration: 4000 });
         } else {
-          onNotification({
-            show: true,
-            message: 'No 3D objects were created. Please check that your Merfolk syntax is correct.',
-          });
-          setTimeout(() => onNotification({ show: false, message: '' }), 3000);
+          notify('No 3D objects were created. Please check that your Merfolk syntax is correct.', { duration: 3000 });
         }
       } catch (error) {
         console.error('Failed to process markdown file:', error);
-        onNotification({
-          show: true,
-          message: `Failed to process markdown file: ${error.message}. Please check the file format and try again.`,
-        });
-        setTimeout(() => onNotification({ show: false, message: '' }), 4000);
+        notify(`Failed to process markdown file: ${error.message}. Please check the file format and try again.`, { duration: 4000 });
       } finally {
         onSetProcessingMarkdown(false);
         // Reset file input
@@ -195,7 +188,7 @@ const TopActionCluster = ({
         }
       }
     },
-    [onCreateObject, currentSpaceId, user, onSetProcessingMarkdown, onNotification, diagramIsBeingGeneratedRef]
+    [onCreateObject, currentSpaceId, user, onSetProcessingMarkdown, diagramIsBeingGeneratedRef]
   );
 
   // CSV upload handlers
@@ -214,24 +207,18 @@ const TopActionCluster = ({
       try {
         const result = await processCsvFile(file, onCreateObject, currentSpaceId, user);
         if (result.success) {
-          onNotification({
-            show: true,
-            message: `CSV processed! Created ${result.objectsCreated} objects in ${result.groupCount} group(s). Sized by: ${result.numericColumn}`,
-          });
-          setTimeout(() => onNotification({ show: false, message: '' }), 4000);
+          notify(`CSV processed! Created ${result.objectsCreated} objects in ${result.groupCount} group(s). Sized by: ${result.numericColumn}`, { duration: 4000 });
         } else {
-          onNotification({ show: true, message: 'No objects created from CSV. Check the file format.' });
-          setTimeout(() => onNotification({ show: false, message: '' }), 3000);
+          notify('No objects created from CSV. Check the file format.', { duration: 3000 });
         }
       } catch (error) {
-        onNotification({ show: true, message: `CSV error: ${error.message}` });
-        setTimeout(() => onNotification({ show: false, message: '' }), 4000);
+        notify(`CSV error: ${error.message}`, { duration: 4000 });
       } finally {
         setIsProcessingCsv(false);
         if (csvFileInputRef.current) csvFileInputRef.current.value = '';
       }
     },
-    [onCreateObject, currentSpaceId, user, onNotification]
+    [onCreateObject, currentSpaceId, user]
   );
 
   return (

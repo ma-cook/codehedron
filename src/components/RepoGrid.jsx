@@ -1,4 +1,4 @@
-import { useMemo } from 'react';
+import { memo, useEffect, useMemo } from 'react';
 import * as THREE from 'three';
 import useObjectsStore from '../stores/objectsStore';
 import { computeGridLayout } from '../services/repoContainerService';
@@ -25,22 +25,39 @@ export default function RepoGrid() {
     [objects]
   );
 
+  // Single pass over the objects array tallies every container's task counts —
+  // the old per-container filter was O(containers × objects) per store write.
   const gridData = useMemo(() => {
+    const tallies = new Map();
+    for (const o of objects) {
+      const md = o.merfolkData;
+      if (md?.planTaskIndex == null || !md?.repoSlug) continue;
+      const slug = md.repoSlug;
+      let tally = tallies.get(slug);
+      if (!tally) {
+        tally = { active: 0, merged: 0 };
+        tallies.set(slug, tally);
+      }
+      if (md.cleared || md.status === TASK_STATUS.MERGED) {
+        tally.merged++;
+      } else {
+        tally.active++;
+      }
+    }
+
     return containers.map((container) => {
       const slug = container.merfolkData?.repoSlug;
-      const tasks = objects.filter(
-        (o) => o.merfolkData?.planTaskIndex != null && o.merfolkData?.repoSlug === slug
-      );
-      const activeCount = tasks.filter((t) => !t.merfolkData?.cleared && t.merfolkData?.status !== TASK_STATUS.MERGED).length;
-      const mergedCount = tasks.filter((t) => t.merfolkData?.cleared || t.merfolkData?.status === TASK_STATUS.MERGED).length;
-      const layout = computeGridLayout(activeCount, mergedCount);
+      const tally = tallies.get(slug) || { active: 0, merged: 0 };
+      const { cols, totalRows, totalLayers } = computeGridLayout(tally.active, tally.merged);
 
       return {
         id: container.id,
         position: container.position,
         scale: container.scale,
-        layout,
-        hasMerged: mergedCount > 0,
+        cols,
+        rows: totalRows,
+        layers: totalLayers,
+        hasMerged: tally.merged > 0,
       };
     });
   }, [containers, objects]);
@@ -54,9 +71,11 @@ export default function RepoGrid() {
   );
 }
 
-function RepoGridLines({ position, scale, layout, hasMerged }) {
+// Primitive grid-shape props (cols/rows/layers/hasMerged) keep the memo and
+// the geometry cache valid across store writes that cannot affect this
+// container — only a genuine move/resize of THIS container re-renders it.
+const RepoGridLines = memo(function RepoGridLines({ position, scale, cols, rows, layers, hasMerged }) {
   const { geometry, material } = useMemo(() => {
-    const { cols, totalRows, totalLayers } = layout;
     const halfW = scale[0] * 5;
     const halfH = scale[1] * 5;
     const halfD = scale[2] * 5;
@@ -70,7 +89,7 @@ function RepoGridLines({ position, scale, layout, hasMerged }) {
     const maxZ = position[2] + halfD - pad;
 
     const usableD = maxZ - minZ;
-    const layerCount = hasMerged ? totalLayers : 1;
+    const layerCount = hasMerged ? layers : 1;
     const positions = [];
     const alphas = [];
 
@@ -80,13 +99,13 @@ function RepoGridLines({ position, scale, layout, hasMerged }) {
       if (layerCount <= 1) {
         z = maxZ; // front face only
       } else {
-        const layerSpacing = usableD / totalLayers;
+        const layerSpacing = usableD / layers;
         z = maxZ - layerSpacing * (li + 0.5);
       }
 
       // Horizontal grid lines (rows) on this layer
-      for (let r = 0; r <= totalRows; r++) {
-        const y = maxY - ((maxY - minY) / totalRows) * r;
+      for (let r = 0; r <= rows; r++) {
+        const y = maxY - ((maxY - minY) / rows) * r;
         positions.push(minX, y, z, maxX, y, z);
         alphas.push(GRID_OPACITY, GRID_OPACITY);
       }
@@ -101,15 +120,15 @@ function RepoGridLines({ position, scale, layout, hasMerged }) {
 
     // If 3D (merged tasks exist), add depth lines connecting front and back layers
     if (hasMerged && layerCount > 1) {
-      const frontLayerSpacing = usableD / totalLayers;
+      const frontLayerSpacing = usableD / layers;
       const frontZ = maxZ - frontLayerSpacing * 0.5;
       const backZ = maxZ - frontLayerSpacing * (layerCount - 0.5);
 
       // Connect grid intersection points from front to back
-      for (let r = 0; r <= totalRows; r++) {
+      for (let r = 0; r <= rows; r++) {
         for (let c = 0; c <= cols; c++) {
           const x = minX + ((maxX - minX) / cols) * c;
-          const y = maxY - ((maxY - minY) / totalRows) * r;
+          const y = maxY - ((maxY - minY) / rows) * r;
           positions.push(x, y, frontZ, x, y, backZ);
           alphas.push(GRID_OPACITY, GRID_OPACITY * 0.5);
         }
@@ -144,7 +163,16 @@ function RepoGridLines({ position, scale, layout, hasMerged }) {
     });
 
     return { geometry: geo, material: mat };
-  }, [position, scale, layout, hasMerged]);
+  }, [position, scale, cols, rows, layers, hasMerged]);
+
+  // Dispose the replaced GPU resources: every geometry rebuild (and every
+  // unmount) previously leaked the old BufferGeometry + ShaderMaterial.
+  useEffect(() => {
+    return () => {
+      geometry.dispose();
+      material.dispose();
+    };
+  }, [geometry, material]);
 
   return <lineSegments geometry={geometry} material={material} />;
-}
+});

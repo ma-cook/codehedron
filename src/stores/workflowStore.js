@@ -24,6 +24,16 @@ import { create } from 'zustand';
  * }
  */
 
+// Shallow equality across all own enumerable keys — tickets are plain API
+// JSON objects and the rows only render their scalar/array fields, so this
+// is enough to detect real changes without a deep compare.
+function ticketsEqual(a, b) {
+  if (a === b) return true;
+  const keys = Object.keys(a);
+  if (keys.length !== Object.keys(b).length) return false;
+  return keys.every((k) => a[k] === b[k]);
+}
+
 const useWorkflowStore = create((set, get) => ({
   tickets: [],
   selectedTicketId: null,
@@ -31,7 +41,25 @@ const useWorkflowStore = create((set, get) => ({
   isModalOpen: false,
   autoAcceptEnabled: false,
 
-  setTickets: (tickets) => set({ tickets }),
+  // Replace the whole ticket list (modal-open fetch, 15s plan-run poll),
+  // merging by id: a ticket that is shallow-equal to its current object
+  // keeps the existing reference so memoized rows skip re-rendering. A new
+  // array is issued only when a ticket's contents, the list length, or the
+  // order actually changed; otherwise the state is returned unchanged.
+  setTickets: (tickets) =>
+    set((state) => {
+      const next = Array.isArray(tickets) ? tickets : [];
+      const prevById = new Map();
+      for (const t of state.tickets) prevById.set(t.id, t);
+      const merged = next.map((incoming) => {
+        const existing = prevById.get(incoming?.id);
+        return existing && ticketsEqual(existing, incoming) ? existing : incoming;
+      });
+      const changed =
+        merged.length !== state.tickets.length ||
+        merged.some((t, i) => t !== state.tickets[i]);
+      return changed ? { tickets: merged } : state;
+    }),
 
   addTicket: (ticket) =>
     set((state) => {

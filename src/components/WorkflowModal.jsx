@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, useRef } from 'react';
+import { memo, useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import useWorkflowStore from '../stores/workflowStore';
 import useSpaceManagerStore from '../stores/spaceManagerStore';
 import usePlanStore from '../stores/planStore';
@@ -64,7 +64,7 @@ async function acceptAndMergeTicket(ticket, context) {
   return accepted;
 }
 
-export default function WorkflowModal() {
+function WorkflowModal() {
   const isOpen = useWorkflowStore((s) => s.isModalOpen);
   const setModalOpen = useWorkflowStore((s) => s.setModalOpen);
   const tickets = useWorkflowStore((s) => s.tickets);
@@ -169,10 +169,12 @@ export default function WorkflowModal() {
         setAutoAcceptTick((tick) => tick + 1);
       }
     })();
+  // The loop reads the ticket list via getState() (it re-runs on the
+  // deliberate autoAcceptTick retrigger and its other deps, not on every
+  // ticket identity churn from the 15s poll).
   }, [
     autoAcceptEnabled,
     autoAcceptTick,
-    tickets,
     isLoading,
     spaceId,
     currentUserId,
@@ -191,6 +193,13 @@ export default function WorkflowModal() {
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, [isOpen, handleClose]);
+
+  // Tab badge counts — one pass over tickets instead of a filter per tab.
+  const tabCounts = useMemo(() => {
+    const counts = { all: tickets.length };
+    for (const t of tickets) counts[t.status] = (counts[t.status] || 0) + 1;
+    return counts;
+  }, [tickets]);
 
   if (!isOpen) return null;
 
@@ -217,7 +226,7 @@ export default function WorkflowModal() {
 
       <div className="workflow-panel-tabs">
         {TABS.map((tab) => {
-          const count = tab.key ? tickets.filter((t) => t.status === tab.key).length : tickets.length;
+          const count = tab.key ? (tabCounts[tab.key] || 0) : tabCounts.all;
           return (
             <button
               key={tab.key || 'all'}
@@ -247,3 +256,7 @@ export default function WorkflowModal() {
     </div>
   );
 }
+
+// Memoized — no props, and setTickets preserves ticket identities when
+// nothing changed, so polls with no deltas re-render nothing at all.
+export default memo(WorkflowModal);

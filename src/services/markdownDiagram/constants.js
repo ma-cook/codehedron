@@ -38,7 +38,6 @@ export const UI_COMPONENTS = [
   'HeaderInput',
   'FaceTextInput',
   'TextObjectUI',
-  'TextStyleUIContainer',
 ];
 
 // Magic number constants

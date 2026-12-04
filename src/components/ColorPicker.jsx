@@ -1,8 +1,8 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, memo } from 'react';
 import { HexColorPicker } from 'react-colorful';
 import { useColorPickerStore } from '../stores';
 
-const ColorPicker = ({
+const ColorPicker = memo(({
   onColorSelect,
   onClose,
   pickerId = 'default',
@@ -11,7 +11,6 @@ const ColorPicker = ({
   const pickerRef = useRef();
 
   // Use store for color picker state
-  const getColorPicker = useColorPickerStore((state) => state.getColorPicker);
   const setCurrentColor = useColorPickerStore((state) => state.setCurrentColor);
   const applyColor = useColorPickerStore((state) => state.applyColor);
   const cancelColorPicker = useColorPickerStore(
@@ -19,16 +18,22 @@ const ColorPicker = ({
   );
   const openColorPicker = useColorPickerStore((state) => state.openColorPicker);
 
-  // Get current picker state
-  const pickerState = getColorPicker(pickerId);
-  const currentColor = pickerState.currentColor;
+  // Subscribe directly to this picker's state object (stable ref per picker)
+  // so our own setCurrentColor writes re-render the display live — the old
+  // imperative getColorPicker call never triggered a re-render here.
+  const defaultColor = useColorPickerStore((state) => state.defaultColor);
+  const pickerState = useColorPickerStore(
+    (state) => state.colorPickers[pickerId]
+  );
+  const currentColor = pickerState?.currentColor ?? defaultColor;
+  const isOpen = pickerState?.isOpen ?? false;
 
   // Initialize picker when component mounts
   useEffect(() => {
-    if (!pickerState.isOpen) {
+    if (!isOpen) {
       openColorPicker(pickerId, 'default', initialColor);
     }
-  }, [pickerId, initialColor, pickerState.isOpen, openColorPicker]);
+  }, [pickerId, initialColor, isOpen, openColorPicker]);
   useEffect(() => {
     if (window.orbitControls) {
       window.orbitControls.enabled = false;
@@ -114,6 +119,8 @@ const ColorPicker = ({
       </div>
     </div>
   );
-};
+});
+
+ColorPicker.displayName = 'ColorPicker';
 
 export default ColorPicker;

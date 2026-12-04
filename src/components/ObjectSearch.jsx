@@ -1,4 +1,4 @@
-import { useState, useRef, useEffect, useMemo } from 'react';
+import { useState, useRef, useEffect, useMemo, memo } from 'react';
 import useObjectsStore from '../stores/objectsStore';
 import * as THREE from 'three';
 
@@ -46,7 +46,11 @@ function lookAtObject(object) {
 
 const MAX_RESULTS = 10;
 
-const ObjectSearch = () => {
+// Stable empty results so the memo returns the same reference when the
+// query is empty (dropdown renders nothing in that case anyway).
+const EMPTY_RESULTS = [];
+
+const ObjectSearch = memo(() => {
   const objects = useObjectsStore((s) => s.objects);
   const [query, setQuery] = useState('');
   const [isOpen, setIsOpen] = useState(false);
@@ -55,7 +59,9 @@ const ObjectSearch = () => {
 
   const results = useMemo(() => {
     const trimmed = query.trim();
-    if (!trimmed || trimmed.length < 1) return [];
+    // Early-out: with no query there is nothing to match, so skip the O(N)
+    // scan entirely instead of filtering on every objects-store write.
+    if (!trimmed) return EMPTY_RESULTS;
     const filtered = [];
     for (const obj of objects) {
       if (filtered.length >= MAX_RESULTS) break;
@@ -141,6 +147,6 @@ const ObjectSearch = () => {
       )}
     </div>
   );
-};
+});
 
 export default ObjectSearch;

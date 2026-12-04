@@ -512,15 +512,28 @@ const useCodeStore = createWithEqualityFn((set, get) => ({
     return { pendingChanges: next, editedCodeFiles };
   }),
 
+  // Upsert batch — dedupe by filePath (duplicate deliveries for the same
+  // file must not create duplicate panel keys), merging into any existing
+  // entry with upsertPendingChange's semantics.
   addPendingChanges: (changes) => set((state) => {
     let editedCodeFiles = state.editedCodeFiles;
+    const pendingChanges = [...state.pendingChanges];
     for (const change of changes) {
       editedCodeFiles = addEditedFile(editedCodeFiles, change?.filePath);
+      const index = pendingChanges.findIndex((c) => c.filePath === change.filePath);
+      if (index === -1) {
+        pendingChanges.push({ ...change, status: change.status || 'pending' });
+        continue;
+      }
+      const existing = pendingChanges[index];
+      pendingChanges[index] = {
+        ...existing,
+        ...change,
+        original: existing.original ?? change.original,
+        status: change.status || 'pending',
+      };
     }
-    return {
-      pendingChanges: [...state.pendingChanges, ...changes.map(c => ({ ...c, status: c.status || 'pending' }))],
-      editedCodeFiles,
-    };
+    return { pendingChanges, editedCodeFiles };
   }),
 
   acceptPendingChange: (filePath) => set((state) => ({

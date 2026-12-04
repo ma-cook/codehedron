@@ -1,9 +1,9 @@
 import { Html } from '@react-three/drei';
-import { useEffect } from 'react';
+import { useEffect, memo } from 'react';
 import ColorPicker from './ColorPicker';
 import { useColorPickerStore, useConnectionStore } from '../stores';
 
-const LineUI = ({
+const LineUI = memo(({
   position,
   onColorChange,
   onToggleDashed,
@@ -271,6 +271,6 @@ const LineUI = ({
       )}
     </Html>
   );
-};
+});
 
 export default LineUI;

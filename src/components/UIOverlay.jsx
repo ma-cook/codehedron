@@ -1,4 +1,4 @@
-import { useUIOverlayStore, useDiagramStore, useSpatialManagerStore, useThemeStore, useSpaceManagerStore } from '../stores';
+import { useUIOverlayStore, useDiagramStore, useSpatialManagerStore, useSpaceManagerStore } from '../stores';
 import useConnectionStore from '../stores/connectionStore';
 import useObjectsStore from '../stores/objectsStore';
 import useCodeStore from '../stores/codeStore';
@@ -10,24 +10,19 @@ import {
   uploadMarkdownToStorage,
   fetchStoredMarkdown,
 } from '../services/storageService';
-import { screenRecorder } from '../services/screenRecordingService';
 import { markdownDiagramService } from '../services/markdownDiagramService';
 import { populateContentStoreWorker } from '../services/zenService';
 import { saveRepoFileContents, saveSpaceMeta, loadSpaceMeta, removeSpaceMeta } from '../services/context/contentStorePersistence';
 import { saveDiagramDigest, rehydrateFromDigest } from '../services/graphPersistence';
 import { renderMerfolkMarkdownToScene } from '../services/sceneRenderService';
 import { safeSetItem, safeGetItem, safeRemoveItem } from '../utils/safeLocalStorage';
-import { processCsvFile } from '../services/csvDiagramService';
-import { setCellBoundariesVisible } from '../stores/uiOverlayStore';
 import { clearAllObjectCaches, cleanupSpatialObjectSubscriptions, deleteAllCellsInSpace } from '../services/spatialObjectsService';
 import { api } from '../api-client';
 import { confirmDialog, notify, dismissToast } from '../stores/dialogStore';
 import * as THREE from 'three';
 import {
   handleGithubCallback,
-  fetchRepositories as fetchGithubRepositories,
   isGithubAuthenticated as checkGithubAuth,
-  getGithubOAuthUrl,
   rescanRepositoryForChanges,
   refreshGithubConnection,
   scanRepositoryAndGenerateDiagram,
@@ -50,7 +45,6 @@ import {
   validateScanUrl,
 } from '../services/runtimeScanService';
 import SpacePresenceAvatars from './SpacePresenceAvatars';
-import ObjectSearch from './ObjectSearch';
 import TopBar from './TopBar';
 import SvgDrawOverlay2D from './SvgDrawOverlay2D';
 import { OrganizationManager } from '../landing/components/OrganizationManager';
@@ -66,6 +60,14 @@ const defaultChatLayout = {
   width: SPACE_CHAT_DEFAULT_WIDTH,
   height: SPACE_CHAT_DEFAULT_HEIGHT,
 };
+
+// Stable fallbacks: a selector returning a fresh [] would fail Object.is and
+// re-render the whole overlay on every chat-archive write.
+const EMPTY_ARCHIVED = [];
+
+// Reusable element: the SVG-harness TopBar's actions slot never changes, so
+// keep a single instance instead of recreating it per render.
+const THEME_TOGGLE_ELEMENT = <ThemeToggleButton />;
 
 function isArchivedWindowConfigured(windowId) {
   if (!windowId) return false;
@@ -107,192 +109,14 @@ ChatWindowInstance.displayName = 'ChatWindowInstance';
 import CodeWorkspace from './CodeWorkspace';
 import PendingChangesPanel from './PendingChangesPanel';
 import RepoAnalysisOverlay from './RepoAnalysisOverlay';
-import RecordingFormatPrompt from './RecordingFormatPrompt';
 import WorkflowModal from './WorkflowModal';
 import PlanModal from './PlanModal';
-import useWorkflowStore from '../stores/workflowStore';
 import usePlanStore from '../stores/planStore';
 import useLlmStore from '../stores/llmStore';
 import './RepoAnalysisOverlay.css';
 import './TopBar.css';
-import useEarthSettingsStore from '../stores/earthSettingsStore';
 import usePipelineStore from '../stores/pipelineStore';
-import { getPipelineTasks } from '../services/pipelineTaskService';
-import { createRepoContainer, repositionIncomingTasks, findRepoContainer, assignRepoSlugToOrphanTasks } from '../services/repoContainerService';
-
-const PRESET_LOCATIONS = [
-  { name: 'Himalayas', lat: 27.99, lon: 86.93 },
-  { name: 'Grand Canyon', lat: 36.1, lon: -112.1 },
-  { name: 'Alps', lat: 46.85, lon: 9.83 },
-  { name: 'Andes', lat: -13.16, lon: -72.55 },
-  { name: 'Mariana Trench', lat: 11.35, lon: 142.2 },
-  { name: 'Rockies', lat: 39.11, lon: -106.45 },
-  { name: 'Great Rift Valley', lat: -1.95, lon: 36.0 },
-  { name: 'Mid-Atlantic Ridge', lat: 23.0, lon: -45.0 },
-];
-
-const EarthSidebarSections = () => {
-  const {
-    radius, setRadius,
-    exaggeration, setExaggeration,
-    colorScheme, setColorScheme,
-    showOceanFloor, setShowOceanFloor,
-    lineWidth, setLineWidth,
-    targetLatitude, setTargetLatitude,
-    targetLongitude, setTargetLongitude,
-  } = useEarthSettingsStore();
-
-  const [globeOpen, setGlobeOpen] = useState(false);
-  const [navOpen, setNavOpen] = useState(false);
-  const [displayOpen, setDisplayOpen] = useState(false);
-
-  return (
-    <>
-      {/* Globe Settings */}
-      <div className="template-section">
-        <button
-          className="template-toggle-button"
-          onClick={() => setGlobeOpen((v) => !v)}
-        >
-          Globe Settings {globeOpen ? '▼' : '▶'}
-        </button>
-        {globeOpen && (
-          <div className="template-dropdown">
-            <div className="template-config">
-              <div className="config-group">
-                <label>Radius:</label>
-                <input
-                  type="number"
-                  min="10"
-                  max="500"
-                  value={radius}
-                  onChange={(e) => setRadius(Number(e.target.value))}
-                />
-              </div>
-              <div className="config-group">
-                <label>Altitude Exaggeration:</label>
-                <input
-                  type="range"
-                  min="1"
-                  max="30"
-                  value={exaggeration}
-                  onChange={(e) => setExaggeration(Number(e.target.value))}
-                />
-                <span style={{ fontSize: '12px', marginLeft: '6px' }}>{exaggeration}×</span>
-              </div>
-            </div>
-          </div>
-        )}
-      </div>
-
-      {/* Position Navigation */}
-      <div className="template-section">
-        <button
-          className="template-toggle-button"
-          onClick={() => setNavOpen((v) => !v)}
-        >
-          Position Navigation {navOpen ? '▼' : '▶'}
-        </button>
-        {navOpen && (
-          <div className="template-dropdown">
-            <div className="template-config">
-              <div className="config-group">
-                <label>Latitude:</label>
-                <input
-                  type="number"
-                  min="-90"
-                  max="90"
-                  step="0.01"
-                  value={targetLatitude}
-                  onChange={(e) => setTargetLatitude(Number(e.target.value))}
-                />
-              </div>
-              <div className="config-group">
-                <label>Longitude:</label>
-                <input
-                  type="number"
-                  min="-180"
-                  max="180"
-                  step="0.01"
-                  value={targetLongitude}
-                  onChange={(e) => setTargetLongitude(Number(e.target.value))}
-                />
-              </div>
-              <div className="config-group">
-                <label>Presets:</label>
-                <select
-                  value=""
-                  onChange={(e) => {
-                    const loc = PRESET_LOCATIONS.find((l) => l.name === e.target.value);
-                    if (loc) {
-                      setTargetLatitude(loc.lat);
-                      setTargetLongitude(loc.lon);
-                    }
-                  }}
-                >
-                  <option value="" disabled>Select location…</option>
-                  {PRESET_LOCATIONS.map((loc) => (
-                    <option key={loc.name} value={loc.name}>{loc.name}</option>
-                  ))}
-                </select>
-              </div>
-            </div>
-          </div>
-        )}
-      </div>
-
-      {/* Display Settings */}
-      <div className="template-section">
-        <button
-          className="template-toggle-button"
-          onClick={() => setDisplayOpen((v) => !v)}
-        >
-          Display Settings {displayOpen ? '▼' : '▶'}
-        </button>
-        {displayOpen && (
-          <div className="template-dropdown">
-            <div className="template-config">
-              <div className="config-group">
-                <label>Color Scheme:</label>
-                <select
-                  value={colorScheme}
-                  onChange={(e) => setColorScheme(e.target.value)}
-                >
-                  <option value="terrain">Terrain</option>
-                  <option value="monochrome">Monochrome</option>
-                  <option value="ocean">Ocean Emphasis</option>
-                  <option value="elevation">Elevation Only</option>
-                </select>
-              </div>
-              <div className="config-group">
-                <label>Line Width:</label>
-                <input
-                  type="range"
-                  min="0.5"
-                  max="5"
-                  step="0.5"
-                  value={lineWidth}
-                  onChange={(e) => setLineWidth(Number(e.target.value))}
-                />
-                <span style={{ fontSize: '12px', marginLeft: '6px' }}>{lineWidth}px</span>
-              </div>
-              <div className="config-group">
-                <label style={{ display: 'flex', alignItems: 'center', gap: '8px', cursor: 'pointer' }}>
-                  <input
-                    type="checkbox"
-                    checked={showOceanFloor}
-                    onChange={(e) => setShowOceanFloor(e.target.checked)}
-                  />
-                  Show Ocean Floor
-                </label>
-              </div>
-            </div>
-          </div>
-        )}
-      </div>
-    </>
-  );
-};
+import PipelineTaskSync from './uioverlay/PipelineTaskSync';
 
 /**
  * Unified progress toast — bottom-right, handles scan, render, and data
@@ -367,21 +191,6 @@ const ProgressToast = memo(() => {
 });
 ProgressToast.displayName = 'ProgressToast';
 
-function ThemeToggleButton() {
-  const mode = useThemeStore((state) => state.mode);
-  const toggleTheme = useThemeStore((state) => state.toggleTheme);
-  return (
-    <button
-      className="top-bar-btn"
-      onClick={toggleTheme}
-      title={mode === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}
-      aria-label={mode === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}
-    >
-      {mode === 'dark' ? '☀' : '☾'}
-    </button>
-  );
-}
-
 const UIOverlay = ({
   onCreateObject,
 
@@ -397,13 +206,10 @@ const UIOverlay = ({
   spaceType = 'diagram', // Space type - 'diagram' or 'earth'
 }) => {
   // Use UI overlay store
-  const [repositories, setRepositories] = useState([]);
-  const [showRepos, setShowRepos] = useState(false);
   const [isGithubAuthenticated, setIsGithubAuthenticated] = useState(false);
   const [isDeleting, setIsDeleting] = useState(false);
   const isScanning = useDiagramStore((state) => state.scanProgress.isScanning);
   const setScanProgress = useDiagramStore((state) => state.setScanProgress);
-  const [notification, setNotification] = useState({ show: false, message: '' });
   const [currentDiagramRepo, setCurrentDiagramRepo] = useState(null);
   const [lastGeneratedMarkdownUrl, setLastGeneratedMarkdownUrl] = useState(null);
   const [latestMarkdownUrl, setLatestMarkdownUrl] = useState(null);
@@ -461,27 +267,10 @@ const UIOverlay = ({
     };
   }, []);
 
-  // Pipeline store state
-  const pipelineAutoApprove = usePipelineStore((s) => s.autoApprove);
-  const pipelineConnectedRepos = usePipelineStore((s) => s.connectedRepos);
-  const [selectedRepoSlugs, setSelectedRepoSlugs] = useState(new Set());
 
-  // Pipeline tasks derived from objects store — stabilized reference
-  const allObjects = useObjectsStore((s) => s.objects);
-  const pipelineTasksRef = useRef([]);
-  const pipelineTasks = useMemo(() => {
-    const newTasks = getPipelineTasks(allObjects);
-    const prev = pipelineTasksRef.current;
-    // Stable reference: only update when task list actually changes
-    if (
-      newTasks.length === prev.length &&
-      newTasks.every((t, i) => t.id === prev[i]?.id && t.merfolkData?.positioned === prev[i]?.merfolkData?.positioned && t.merfolkData?.repoSlug === prev[i]?.merfolkData?.repoSlug)
-    ) {
-      return prev;
-    }
-    pipelineTasksRef.current = newTasks;
-    return newTasks;
-  }, [allObjects]);
+  // Pipeline task sync lives in uioverlay/PipelineTaskSync.jsx (memoized,
+  // headless, owns the objects-store subscription so this host never
+  // re-renders on object writes).
 
   // Restore pipeline state when space changes
   useEffect(() => {
@@ -489,44 +278,6 @@ const UIOverlay = ({
       usePipelineStore.getState().restoreState(currentSpaceId);
     }
   }, [currentSpaceId, spaceType]);
-
-  // Auto-assign repoSlug to orphan tasks and reposition into containers.
-  // CRITICAL: Both steps run in one synchronous pass so only ONE save
-  // (with complete TextObject data) reaches Firebase.  An earlier design
-  // saved partial data in step-1 and the 800ms throttle blocked the
-  // full save in step-2, causing the snapshot to overwrite the store.
-  useEffect(() => {
-    if (spaceType !== 'github_control_panel') return;
-    if (pipelineTasks.length === 0) return;
-
-    // Step 1: Assign repoSlug to tasks that don't have one (in-memory only)
-    let assignedSlug = null;
-    const hasOrphans = pipelineTasks.some((t) => !t.merfolkData?.repoSlug);
-    if (hasOrphans) {
-      console.log('[UIOverlay] Found orphan tasks without repoSlug, assigning...');
-      assignedSlug = assignRepoSlugToOrphanTasks();
-      if (!assignedSlug) return; // No container exists yet
-    }
-
-    // Step 2: Reposition tasks that have repoSlug but haven't been positioned yet.
-    // After step 1, the store already has updated repoSlugs (setState is sync),
-    // so repositionIncomingTasks will find them with the correct slug.
-    // Read fresh slugs from the store in case step 1 just assigned them.
-    const freshTasks = getPipelineTasks(useObjectsStore.getState().objects || []);
-    const repoSlugs = new Set(
-      freshTasks.map((t) => t.merfolkData?.repoSlug).filter(Boolean)
-    );
-    for (const slug of repoSlugs) {
-      const hasUnpositioned = freshTasks.some(
-        (t) => t.merfolkData?.repoSlug === slug && !t.merfolkData?.positioned
-      );
-      const container = findRepoContainer(slug);
-      if (hasUnpositioned && container) {
-        console.log(`[UIOverlay] Repositioning tasks for ${slug}`);
-        repositionIncomingTasks(slug);
-      }
-    }
-  }, [pipelineTasks, spaceType]);
 
   // Load persisted repo + markdown URL for this space on mount / space change
   useEffect(() => {
@@ -644,13 +395,9 @@ const UIOverlay = ({
           sceneCounts?.objectsCreated ?? doneJob.objects_created ?? 0;
         const connectionsCreated =
           sceneCounts?.connectionsCreated ?? doneJob.connections_created ?? 0;
-        setNotification({
-          show: true,
-          message: kind === 'rescan'
+        notify(kind === 'rescan'
             ? `Rescan complete: ${nodesCreated} nodes, ${connectionsCreated} connections`
-            : `Background scan complete: ${nodesCreated} nodes, ${connectionsCreated} connections`,
-        });
-        setTimeout(() => setNotification({ show: false, message: '' }), 4000);
+            : `Background scan complete: ${nodesCreated} nodes, ${connectionsCreated} connections`, { duration: 4000 });
       } finally {
         clearDurablePoll(doneJob.id);
       }
@@ -659,13 +406,9 @@ const UIOverlay = ({
 
   const buildDurableFailed = useCallback(() => (doneJob) => {
     try {
-      setNotification({
-        show: true,
-        message: doneJob.status === 'cancelled'
+      notify(doneJob.status === 'cancelled'
           ? 'Scan cancelled'
-          : `Scan failed: ${doneJob.error || 'unknown error'}`,
-      });
-      setTimeout(() => setNotification({ show: false, message: '' }), 5000);
+          : `Scan failed: ${doneJob.error || 'unknown error'}`, { duration: 5000 });
     } finally {
       clearDurablePoll(doneJob.id);
     }
@@ -1081,20 +824,15 @@ const UIOverlay = ({
   }, [currentSpaceId]);
 
   const archivedChatWindows = useChatArchiveStore(
-    (s) => s.archivedBySpace[currentSpaceId] || []
+    (s) => s.archivedBySpace[currentSpaceId] || EMPTY_ARCHIVED
   );
 
   const [analysisOpen, setAnalysisOpen] = useState(false);
-  const [recordingFormatOpen, setRecordingFormatOpen] = useState(false);
   const [showOrgManager, setShowOrgManager] = useState(false);
   const [runtimeScanUrl, setRuntimeScanUrl] = useState('');
   const [runtimeScanDuration, setRuntimeScanDuration] = useState(10);
   const [lastScannedUrl, setLastScannedUrl] = useState(null);
   const toggleMenu = useUIOverlayStore((state) => state.toggleMenu);
-  const toggleTemplate = useUIOverlayStore((state) => state.toggleTemplate);
-  const updateTemplateConfig = useUIOverlayStore(
-    (state) => state.updateTemplateConfig
-  );
 
   // Operation states from store
   const isUploadingModel = useUIOverlayStore(
@@ -1117,37 +855,14 @@ const UIOverlay = ({
     []
   );
 
-  // Connection store for toggling connection visibility
-  const connectionsVisible = useConnectionStore(
-    (state) => state.connectionsVisible
-  );
-  const toggleConnectionsVisible = useConnectionStore(
-    (state) => state.toggleConnectionsVisible
-  );
+  // Connection store: reset on scan/clear (visibility + hint live in
+  // TopActionCluster's own subscriptions).
   const resetConnections = useConnectionStore(
     (state) => state.resetConnections
   );
-  const connectionCount = useConnectionStore(
-    (state) => state.connections.length
-  );
-  const CONNECTION_RENDER_THRESHOLD = 100;
-  const showConnectionsHint =
-    connectionCount > CONNECTION_RENDER_THRESHOLD && !connectionsVisible;
 
   // Model upload functionality
   const modelFileInputRef = useRef(null);
-
-  // Markdown upload functionality
-  const markdownFileInputRef = useRef(null);
-
-  // CSV upload functionality
-  const csvFileInputRef = useRef(null);
-  const [isProcessingCsv, setIsProcessingCsv] = useState(false);
-
-  const cellBoundariesVisible = useUIOverlayStore((state) => {
-    const overlay = state.overlays['main'];
-    return overlay ? overlay.cellBoundariesVisible : false;
-  });
 
   // 2D/3D view mode toggle
   const viewMode = useUIOverlayStore((state) => state.viewMode);
@@ -1247,26 +962,6 @@ const UIOverlay = ({
     };
   }, [currentSpaceId, latestMarkdownUrl, is2DReady]);
 
-  // Add this handler function
-  const handleCellBoundariesToggle = useCallback(() => {
-    setCellBoundariesVisible('main', !cellBoundariesVisible);
-  }, [cellBoundariesVisible]);
-
-  // Function to fetch repositories using the GitHub service
-  const fetchRepositories = async () => {
-    if (!checkGithubAuth()) {
-      alert('Please log in to GitHub first.');
-      return;
-    }
-
-    try {
-      const repos = await fetchGithubRepositories();
-      setRepositories(repos);
-    } catch (error) {
-      console.error('Error fetching repositories:', error);
-    }
-  };
-
   // Local rescan: the durable server path's in-browser fallback (401/429 or
   // guest account). Compares locally, filters changed files, merges markdown.
   const runLocalRescan = async (repo) => {
@@ -1275,11 +970,7 @@ const UIOverlay = ({
 
       if (!lastCommitSha) {
         setScanProgress({ isScanning: false, progress: 0, stage: '' });
-        setNotification({
-          show: true,
-          message: 'No previous scan commit found. Run a full scan first.',
-        });
-        setTimeout(() => setNotification({ show: false, message: '' }), 3000);
+        notify('No previous scan commit found. Run a full scan first.', { duration: 3000 });
         return;
       }
 
@@ -1295,11 +986,7 @@ const UIOverlay = ({
 
       if (!existingMarkdown) {
         setScanProgress({ isScanning: false, progress: 0, stage: '' });
-        setNotification({
-          show: true,
-          message: 'No existing diagram found. Run a full scan first.',
-        });
-        setTimeout(() => setNotification({ show: false, message: '' }), 3000);
+        notify('No existing diagram found. Run a full scan first.', { duration: 3000 });
         return;
       }
 
@@ -1315,11 +1002,7 @@ const UIOverlay = ({
       if (rescanResult.noChanges) {
         setScanProgress({ isScanning: false, progress: 100, stage: 'Complete' });
         setLastCommitSha(rescanResult.commitSha);
-        setNotification({
-          show: true,
-          message: rescanResult.message || `No changes detected in ${repo.name}`,
-        });
-        setTimeout(() => setNotification({ show: false, message: '' }), 3000);
+        notify(rescanResult.message || `No changes detected in ${repo.name}`, { duration: 3000 });
         return;
       }
 
@@ -1393,21 +1076,13 @@ const UIOverlay = ({
       if (rescanResult.removedFiles > 0) parts.push(`${rescanResult.removedFiles} removed`);
       const summary = parts.length ? parts.join(', ') : `${rescanResult.changedFileCount} changed`;
 
-      setNotification({
-        show: true,
-        message: result.success
+      notify(result.success
           ? `Rescan complete! Files: ${summary}. New objects: ${result.objectsCreated}, connections: ${result.connectionsCreated}`
-          : `Rescan found changes (${summary}) but no new objects were created`,
-      });
-      setTimeout(() => setNotification({ show: false, message: '' }), 4000);
+          : `Rescan found changes (${summary}) but no new objects were created`, { duration: 4000 });
     } catch (error) {
       console.error('Error during rescan:', error);
       setScanProgress({ isScanning: false, progress: 0, stage: '' });
-      setNotification({
-        show: true,
-        message: `Rescan failed: ${error.message}`,
-      });
-      setTimeout(() => setNotification({ show: false, message: '' }), 4000);
+      notify(`Rescan failed: ${error.message}`, { duration: 4000 });
     }
   };
 
@@ -1419,11 +1094,7 @@ const UIOverlay = ({
 
     if (!lastCommitSha) {
       setScanProgress({ isScanning: false, progress: 0, stage: '' });
-      setNotification({
-        show: true,
-        message: 'No previous scan commit found. Run a full scan first.',
-      });
-      setTimeout(() => setNotification({ show: false, message: '' }), 3000);
+      notify('No previous scan commit found. Run a full scan first.', { duration: 3000 });
       return;
     }
 
@@ -1456,17 +1127,14 @@ const UIOverlay = ({
       backgroundJobRef.current = { cancelled: wrapped, jobId: job.id, kind: 'rescan' };
     } catch (err) {
       if (isLocalFallbackError(err)) {
-        setNotification({ show: true, message: 'Server scans unavailable — running local rescan instead' });
-        setTimeout(() => setNotification({ show: false, message: '' }), 3000);
+        notify('Server scans unavailable — running local rescan instead', { duration: 3000 });
         await runLocalRescan(repo);
       } else if (getErrorStatus(err) === 400) {
         setScanProgress({ isScanning: false, progress: 0, stage: '' });
-        setNotification({ show: true, message: err.message.replace(/^\d+: /, '') });
-        setTimeout(() => setNotification({ show: false, message: '' }), 4000);
+        notify(err.message.replace(/^\d+: /, ''), { duration: 4000 });
       } else {
         setScanProgress({ isScanning: false, progress: 0, stage: '' });
-        setNotification({ show: true, message: `Could not start rescan: ${err.message}` });
-        setTimeout(() => setNotification({ show: false, message: '' }), 5000);
+        notify(`Could not start rescan: ${err.message}`, { duration: 5000 });
       }
     }
   };
@@ -1497,16 +1165,11 @@ const UIOverlay = ({
         if (result.commitSha) payload.diagramCommitSha = result.commitSha;
         api.patch(`/api/spaces/${currentSpaceId}`, payload).catch(() => {});
       }
-      setNotification({
-        show: true,
-        message: `Local scan complete: ${result.objectsCreated} objects, ${result.connectionsCreated} connections`,
-      });
-      setTimeout(() => setNotification({ show: false, message: '' }), 4000);
+      notify(`Local scan complete: ${result.objectsCreated} objects, ${result.connectionsCreated} connections`, { duration: 4000 });
     } catch (err) {
       console.error('Local full scan failed:', err);
       setScanProgress({ isScanning: false, progress: 0, stage: '' });
-      setNotification({ show: true, message: `Local scan failed: ${err.message}` });
-      setTimeout(() => setNotification({ show: false, message: '' }), 5000);
+      notify(`Local scan failed: ${err.message}`, { duration: 5000 });
     }
   }, [onCreateObject, user, currentSpaceId, storeGeneratedMarkdown, setScanProgress]);
 
@@ -1516,8 +1179,7 @@ const UIOverlay = ({
   const handleBackgroundScan = useCallback(async (repo) => {
     if (!repo) return;
     if (!user?.uid || user.isGuest) {
-      setNotification({ show: true, message: 'Background scans require a signed-in account' });
-      setTimeout(() => setNotification({ show: false, message: '' }), 4000);
+      notify('Background scans require a signed-in account', { duration: 4000 });
       return;
     }
 
@@ -1548,14 +1210,12 @@ const UIOverlay = ({
     } catch (err) {
       if (isLocalFallbackError(err)) {
         setScanProgress({ isScanning: false, progress: 0, stage: '' });
-        setNotification({ show: true, message: 'Server scan unavailable — running local in-browser scan' });
-        setTimeout(() => setNotification({ show: false, message: '' }), 3000);
+        notify('Server scan unavailable — running local in-browser scan', { duration: 3000 });
         await runLocalFullScan(repo);
       } else {
         console.error('Background scan start failed:', err);
         setScanProgress({ isScanning: false, progress: 0, stage: '' });
-        setNotification({ show: true, message: `Could not start background scan: ${err.message}` });
-        setTimeout(() => setNotification({ show: false, message: '' }), 5000);
+        notify(`Could not start background scan: ${err.message}`, { duration: 5000 });
       }
     }
   }, [currentSpaceId, user, buildDurableHydrate, buildDurableFailed, registerDurablePoll, runLocalFullScan, setScanProgress]);
@@ -1594,20 +1254,12 @@ const UIOverlay = ({
     }
   }, [fetchGeneratedMarkdown, latestMarkdownUrl, currentDiagramRepo]);
 
-  // Click handler to dismiss notification
-  const handleScreenClick = useCallback(() => {
-    if (notification.show) {
-      setNotification({ show: false, message: '' });
-    }
-  }, [notification.show]);
-
   // Scan a live website and generate a runtime diagram
   const handleRuntimeScan = async () => {
     const url = runtimeScanUrl.trim();
     const urlError = validateScanUrl(url);
     if (!urlError.valid) {
-      setNotification({ show: true, message: urlError.error });
-      setTimeout(() => setNotification({ show: false, message: '' }), 3000);
+      notify(urlError.error, { duration: 3000 });
       return;
     }
 
@@ -1645,17 +1297,12 @@ const UIOverlay = ({
           }
         }
 
-        setNotification({
-          show: true,
-          message: `Runtime diagram created! Generated: ${result.objectsCreated} objects, ${result.connectionsCreated} connections`,
-        });
-        setTimeout(() => setNotification({ show: false, message: '' }), 3000);
+        notify(`Runtime diagram created! Generated: ${result.objectsCreated} objects, ${result.connectionsCreated} connections`, { duration: 3000 });
       }
     } catch (error) {
       console.error('Error scanning website runtime:', error);
       setScanProgress({ isScanning: false, progress: 0, stage: '' });
-      setNotification({ show: true, message: `Runtime scan failed: ${error.message}` });
-      setTimeout(() => setNotification({ show: false, message: '' }), 4000);
+      notify(`Runtime scan failed: ${error.message}`, { duration: 4000 });
     }
   };
 
@@ -1664,7 +1311,6 @@ const UIOverlay = ({
     handleGithubCallback().then((result) => {
       if (result && result.status === 'connected') {
         setIsGithubAuthenticated(true);
-        fetchRepositories();
         alert('GitHub login successful!');
       }
     });
@@ -1676,43 +1322,6 @@ const UIOverlay = ({
     setIsGithubAuthenticated(checkGithubAuth());
     refreshGithubConnection().catch(() => {});
   }, []);
-
-  const handleRecordClick = useCallback(async () => {
-    if (isRecording) {
-      // Stop recording
-      try {
-        const blob = await screenRecorder.stopRecording();
-        if (blob) {
-          screenRecorder.downloadRecording(blob);
-        }
-      } catch {
-        alert('Failed to stop recording');
-      } finally {
-        setIsRecording(false);
-      }
-    } else {
-      setRecordingFormatOpen(true);
-    }
-  }, [isRecording, setIsRecording]);
-
-  const handleFormatSelect = useCallback(async (format) => {
-    setRecordingFormatOpen(false);
-    const success = await screenRecorder.startRecording(format);
-    if (success) {
-      setIsRecording(true);
-    }
-  }, [setIsRecording]);
-
-  const handleCancelPrompt = useCallback(() => {
-    setRecordingFormatOpen(false);
-  }, []);
-
-  // Sync React state when recording stops via browser's "Stop sharing" button
-  useEffect(() => {
-    const handler = () => setIsRecording(false);
-    window.addEventListener('screenRecordingStopped', handler);
-    return () => window.removeEventListener('screenRecordingStopped', handler);
-  }, [setIsRecording]);
 
   // Get the resetObjects function from the objects store
   const resetObjects = useObjectsStore((state) => state.resetObjects);
@@ -1880,122 +1489,130 @@ const UIOverlay = ({
     [user, currentSpaceId, onCreateObject, setIsUploadingModel]
   );
 
-  // Markdown upload handlers
-  const handleMarkdownUpload = useCallback(() => {
-    if (markdownFileInputRef.current) {
-      markdownFileInputRef.current.click();
-    }
-  }, []);
-
-  const handleMarkdownFileSelect = useCallback(
-    async (e) => {
-      const file = e.target.files?.[0];
-      if (!file) {
-        return;
-      }
-
-      setIsProcessingMarkdown(true);
-      diagramIsBeingGenerated.current = true;
-
-      try {
-        const result = await markdownDiagramService.processMarkdownFile(
-          file,
-          onCreateObject,
-          currentSpaceId,
-          user
-        );
-
-        if (result.success) {
-          // Objects and connections are rendered immediately
-          // But wait for database save to complete before showing completion message
-          if (result.savePromise) {
-            await result.savePromise;
-          }
-
-          setNotification({
-            show: true,
-            message: `Successfully processed ${result.diagramCount} diagram(s) and created ${result.objectsCreated} 3D objects with ${result.connectionsCreated} connections!`,
-          });
-          setTimeout(() => setNotification({ show: false, message: '' }), 4000);
-        } else {
-          setNotification({
-            show: true,
-            message: 'No 3D objects were created. Please check that your Merfolk syntax is correct.',
-          });
-          setTimeout(() => setNotification({ show: false, message: '' }), 3000);
-        }
-      } catch (error) {
-        console.error('Failed to process markdown file:', error);
-        setNotification({
-          show: true,
-          message: `Failed to process markdown file: ${error.message}. Please check the file format and try again.`,
-        });
-        setTimeout(() => setNotification({ show: false, message: '' }), 4000);
-      } finally {
-        setIsProcessingMarkdown(false);
-        // Reset file input
-        if (markdownFileInputRef.current) {
-          markdownFileInputRef.current.value = '';
-        }
-      }
-    },
-    [onCreateObject, currentSpaceId, user, setIsProcessingMarkdown]
-  );
-
-  // CSV upload handlers
-  const handleCsvUpload = useCallback(() => {
-    if (csvFileInputRef.current) {
-      csvFileInputRef.current.click();
-    }
-  }, []);
-
-  const handleCsvFileSelect = useCallback(
-    async (e) => {
-      const file = e.target.files?.[0];
-      if (!file) return;
-
-      setIsProcessingCsv(true);
-      try {
-        const result = await processCsvFile(file, onCreateObject, currentSpaceId, user);
-        if (result.success) {
-          setNotification({
-            show: true,
-            message: `CSV processed! Created ${result.objectsCreated} objects in ${result.groupCount} group(s). Sized by: ${result.numericColumn}`,
-          });
-          setTimeout(() => setNotification({ show: false, message: '' }), 4000);
-        } else {
-          setNotification({ show: true, message: 'No objects created from CSV. Check the file format.' });
-          setTimeout(() => setNotification({ show: false, message: '' }), 3000);
-        }
-      } catch (error) {
-        setNotification({ show: true, message: `CSV error: ${error.message}` });
-        setTimeout(() => setNotification({ show: false, message: '' }), 4000);
-      } finally {
-        setIsProcessingCsv(false);
-        if (csvFileInputRef.current) csvFileInputRef.current.value = '';
-      }
-    },
-    [onCreateObject, currentSpaceId, user]
-  );
-
   // Get store state for main overlay - use direct selectors for better reactivity
   const menuOpen = useUIOverlayStore((state) => {
     const overlay = state.overlays['main'];
     return overlay ? overlay.menuOpen : state.defaultOverlay.menuOpen;
   });
-  const templateOpen = useUIOverlayStore((state) => {
-    const overlay = state.overlays['main'];
-    return overlay ? overlay.templateOpen : state.defaultOverlay.templateOpen;
-  });
-  const templateConfig = useUIOverlayStore((state) => {
-    const overlay = state.overlays['main'];
-    return overlay
-      ? overlay.templateConfig
-      : state.defaultOverlay.templateConfig;
-  });
-  const handleMenuToggle = () => {
+  const handleMenuToggle = useCallback(() => {
     toggleMenu('main');
-  };
+  }, [toggleMenu]);
+
+  // Stable setters for memoized children (OrganizationManager, RepoAnalysisOverlay).
+  const handleOpenOrgManager = useCallback(() => setShowOrgManager(true), []);
+  const handleCloseOrgManager = useCallback(() => setShowOrgManager(false), []);
+  const handleAnalysisClose = useCallback(() => setAnalysisOpen(false), []);
+  const handleGroupChatClose = useCallback(() => setGroupChatOpen(false), []);
+
+  // TopActionCluster is memoized but re-renders on view mode changes anyway —
+  // keep the toggle handler stable so nothing else it renders pays for it.
+  const handleToggleViewMode = useCallback(() => {
+    setViewMode(useUIOverlayStore.getState().viewMode === '3d' ? '2d' : '3d');
+  }, [setViewMode]);
+
+  // handleRescan closes over scan state that changes per render; memoized
+  // TopActionCluster needs a stable prop, so route through the latest closure.
+  const handleRescanRef = useRef(handleRescan);
+  handleRescanRef.current = handleRescan;
+  const handleRescanStable = useCallback(
+    (repo) => handleRescanRef.current?.(repo),
+    []
+  );
+
+  // Stable per-window dispatchers so memoized ChatWindowInstance windows stop
+  // re-rendering on every host pass. Rebuilt only when the window list or the
+  // underlying handlers change.
+  const chatWindowDispatch = useMemo(() => {
+    const close = new Map();
+    const add = new Map();
+    const plan = new Map();
+    for (const id of chatWindows) {
+      close.set(id, () => handleCloseChat(id));
+      add.set(id, () => handleAddChat(id));
+      plan.set(id, () => handleCreatePlanWindow(id));
+    }
+    return { close, add, plan };
+  }, [chatWindows, handleCloseChat, handleAddChat, handleCreatePlanWindow]);
+
+  // Slot elements are props of the memoized TopBar: wrap them so their
+  // identity survives host re-renders and TopBar can skip rendering entirely
+  // unless something it renders actually changed.
+  const presenceSlot = useMemo(
+    () => (
+      <SpacePresenceAvatars
+        spaceId={currentSpaceId}
+        currentCell={currentCell}
+        inline
+      />
+    ),
+    [currentSpaceId, currentCell]
+  );
+
+  const actionsSlot = useMemo(
+    () => (
+      <>
+        <ThemeToggleButton />
+        {(user || trialMode) && (
+          <TopActionCluster
+            user={user}
+            trialMode={trialMode}
+            isConnectMode={isConnectMode}
+            currentSpaceId={currentSpaceId}
+            spaceType={spaceType}
+            currentDiagramRepo={currentDiagramRepo}
+            isScanning={isScanning}
+            isDeleting={isDeleting}
+            backgroundJobRef={backgroundJobRef}
+            lastGeneratedMarkdownUrl={lastGeneratedMarkdownUrl}
+            latestMarkdownUrl={latestMarkdownUrl}
+            isRecording={isRecording}
+            onSetRecording={setIsRecording}
+            isProcessingMarkdown={isProcessingMarkdown}
+            onSetProcessingMarkdown={setIsProcessingMarkdown}
+            is2DReady={is2DReady}
+            viewMode={viewMode}
+            onToggleViewMode={handleToggleViewMode}
+            onRescan={handleRescanStable}
+            onBackgroundScan={handleBackgroundScan}
+            onDeleteAllCells={handleDeleteAllCells}
+            onSetAnalysisOpen={setAnalysisOpen}
+            onDownloadMarkdown={handleDownloadMarkdown}
+            onCreateObject={onCreateObject}
+            userHasManuallyToggledRef={userHasManuallyToggled}
+            diagramIsBeingGeneratedRef={diagramIsBeingGenerated}
+          />
+        )}
+      </>
+    ),
+    [
+      user,
+      trialMode,
+      isConnectMode,
+      currentSpaceId,
+      spaceType,
+      currentDiagramRepo,
+      isScanning,
+      isDeleting,
+      backgroundJobRef,
+      lastGeneratedMarkdownUrl,
+      latestMarkdownUrl,
+      isRecording,
+      isProcessingMarkdown,
+      is2DReady,
+      viewMode,
+      handleToggleViewMode,
+      handleRescanStable,
+      handleBackgroundScan,
+      handleDeleteAllCells,
+      setAnalysisOpen,
+      setIsRecording,
+      setIsProcessingMarkdown,
+      handleDownloadMarkdown,
+      onCreateObject,
+      userHasManuallyToggled,
+      diagramIsBeingGenerated,
+    ]
+  );
 
   const handleLogout = useCallback(() => {
     signOut();
@@ -2017,159 +1634,6 @@ const UIOverlay = ({
   // self-subscribing to pinnedWebcamPlaneId only).
   // Template menu lives in uioverlay/TemplateMenu.jsx (memoized, self-subscribing
   // to templateOpen/templateConfig only).
-
-  if (!isAuthReady) {
-    try {
-      // Try to get camera from various sources
-      const camera =
-        window.cameraRef?.current?.camera ||
-        window.camera ||
-        window.orbitControls?.object;
-
-      if (camera) {
-        // Get camera position
-        const cameraPos = camera.position;
-
-        // Get camera's forward direction
-        const direction = { x: 0, y: 0, z: -1 };
-        const quaternion = camera.quaternion;
-
-        // Apply camera rotation to direction vector
-        const rotatedDirection = {
-          x:
-            direction.x *
-              (1 -
-                2 *
-                  (quaternion.y * quaternion.y + quaternion.z * quaternion.z)) +
-            direction.y *
-              2 *
-              (quaternion.x * quaternion.y - quaternion.w * quaternion.z) +
-            direction.z *
-              2 *
-              (quaternion.x * quaternion.z + quaternion.w * quaternion.y),
-          y:
-            direction.x *
-              2 *
-              (quaternion.x * quaternion.y + quaternion.w * quaternion.z) +
-            direction.y *
-              (1 -
-                2 *
-                  (quaternion.x * quaternion.x + quaternion.z * quaternion.z)) +
-            direction.z *
-              2 *
-              (quaternion.y * quaternion.z - quaternion.w * quaternion.x),
-          z:
-            direction.x *
-              2 *
-              (quaternion.x * quaternion.z - quaternion.w * quaternion.y) +
-            direction.y *
-              2 *
-              (quaternion.y * quaternion.z + quaternion.w * quaternion.x) +
-            direction.z *
-              (1 -
-                2 *
-                  (quaternion.x * quaternion.x + quaternion.y * quaternion.y)),
-        };
-
-        // Calculate template center 50 units in front of camera
-        templateCenter = [
-          cameraPos.x + rotatedDirection.x * 50,
-          cameraPos.y + rotatedDirection.y * 50,
-          cameraPos.z + rotatedDirection.z * 50,
-        ];
-      }
-    } catch {
-      // Using default position if camera access fails
-    }
-    if (templateShape === 'plane') {
-      // Create objects in a grid pattern
-      const gridSize = Math.ceil(Math.sqrt(numberOfObjects));
-      let count = 0;
-
-      for (let i = 0; i < gridSize && count < numberOfObjects; i++) {
-        for (let j = 0; j < gridSize && count < numberOfObjects; j++) {
-          let relativeX, relativeY, relativeZ;
-
-          if (orientation === 'vertical') {
-            // Vertical orientation - grid in Y-Z plane
-            relativeY = (i - (gridSize - 1) / 2) * distance;
-            relativeZ = (j - (gridSize - 1) / 2) * distance;
-            relativeX = 0;
-          } else {
-            // Horizontal orientation - grid in X-Z plane (default)
-            relativeX = (i - (gridSize - 1) / 2) * distance;
-            relativeZ = (j - (gridSize - 1) / 2) * distance;
-            relativeY = 0;
-          }
-
-          // Position relative to template center
-          const absolutePosition = [
-            templateCenter[0] + relativeX,
-            templateCenter[1] + relativeY,
-            templateCenter[2] + relativeZ,
-          ];
-
-          onCreateObject(objectType, absolutePosition);
-          count++;
-        }
-      }
-    } else if (templateShape === 'sphere') {
-      // Create objects in a spherical pattern
-      const radius = distance;
-      const angleStep = (2 * Math.PI) / numberOfObjects;
-
-      for (let i = 0; i < numberOfObjects; i++) {
-        const angle = i * angleStep;
-        let relativeX, relativeY, relativeZ;
-
-        if (orientation === 'vertical') {
-          // Vertical orientation - circle in Y-Z plane
-          relativeY = radius * Math.cos(angle);
-          relativeZ = radius * Math.sin(angle);
-          relativeX = 0;
-        } else {
-          // Horizontal orientation - circle in X-Z plane (default)
-          relativeX = radius * Math.cos(angle);
-          relativeZ = radius * Math.sin(angle);
-          relativeY = 0;
-        }
-
-        // Position relative to template center
-        const absolutePosition = [
-          templateCenter[0] + relativeX,
-          templateCenter[1] + relativeY,
-          templateCenter[2] + relativeZ,
-        ];
-
-        onCreateObject(objectType, absolutePosition);
-      }
-    } else if (templateShape === 'cube') {
-      // Create objects in a cube pattern
-      const cubeSize = Math.ceil(Math.cbrt(numberOfObjects));
-      let count = 0;
-
-      for (let i = 0; i < cubeSize && count < numberOfObjects; i++) {
-        for (let j = 0; j < cubeSize && count < numberOfObjects; j++) {
-          for (let k = 0; k < cubeSize && count < numberOfObjects; k++) {
-            const relativeX = (i - (cubeSize - 1) / 2) * distance;
-            const relativeY = (j - (cubeSize - 1) / 2) * distance;
-            const relativeZ = (k - (cubeSize - 1) / 2) * distance;
-
-            // Position relative to template center
-            const absolutePosition = [
-              templateCenter[0] + relativeX,
-              templateCenter[1] + relativeY,
-              templateCenter[2] + relativeZ,
-            ];
-
-            onCreateObject(objectType, absolutePosition);
-            count++;
-          }
-        }
-      }
-    } // Close template menu after creation
-    toggleTemplate('main');
-  };
 
   if (!isAuthReady) {
     return (
@@ -2194,21 +1658,15 @@ const UIOverlay = ({
           user={user}
           onMenuToggle={handleMenuToggle}
           onLogout={handleLogout}
-          onOpenOrgManager={() => setShowOrgManager(true)}
+          onOpenOrgManager={handleOpenOrgManager}
           svgAnimControls
-          actions={<ThemeToggleButton />}
-          presence={
-            <SpacePresenceAvatars
-              spaceId={currentSpaceId}
-              currentCell={currentCell}
-              inline
-            />
-          }
+          actions={THEME_TOGGLE_ELEMENT}
+          presence={presenceSlot}
         />
         <OrganizationManager
           user={user}
           show={showOrgManager}
-          onClose={() => setShowOrgManager(false)}
+          onClose={handleCloseOrgManager}
         />
         {(currentSpaceId || (trialMode && !user)) && (
           <div className="ui-stack svg-space-harness">
@@ -2254,7 +1712,7 @@ const UIOverlay = ({
             onClose={handleClosePrimaryChat}
             onCreateObject={onCreateObject}
             onDiagramGenerated={handleChatDiagramGenerated}
-            onAddChat={() => handleAddChat(0)}
+            onAddChat={chatWindowDispatch.add.get(0)}
             launchRequest={chatLaunchRequest}
           />
         )}
@@ -2275,50 +1733,9 @@ const UIOverlay = ({
         user={user}
         onMenuToggle={handleMenuToggle}
         onLogout={handleLogout}
-        onOpenOrgManager={() => setShowOrgManager(true)}
-        actions={
-          <>
-          <ThemeToggleButton />
-          {(user || trialMode) && (
-            <TopActionCluster
-              user={user}
-              trialMode={trialMode}
-              isConnectMode={isConnectMode}
-              currentSpaceId={currentSpaceId}
-              spaceType={spaceType}
-              currentDiagramRepo={currentDiagramRepo}
-              isScanning={isScanning}
-              isDeleting={isDeleting}
-              backgroundJobRef={backgroundJobRef}
-              lastGeneratedMarkdownUrl={lastGeneratedMarkdownUrl}
-              latestMarkdownUrl={latestMarkdownUrl}
-              isRecording={isRecording}
-              onSetRecording={setIsRecording}
-              isProcessingMarkdown={isProcessingMarkdown}
-              onSetProcessingMarkdown={setIsProcessingMarkdown}
-              showConnectionsHint={showConnectionsHint}
-              is2DReady={is2DReady}
-              viewMode={viewMode}
-              onToggleViewMode={() => setViewMode(viewMode === '3d' ? '2d' : '3d')}
-              onRescan={handleRescan}
-              onBackgroundScan={handleBackgroundScan}
-              onDeleteAllCells={handleDeleteAllCells}
-              onSetAnalysisOpen={setAnalysisOpen}
-              onNotification={setNotification}
-              onDownloadMarkdown={handleDownloadMarkdown}
-              onCreateObject={onCreateObject}
-              userHasManuallyToggledRef={userHasManuallyToggled}
-              diagramIsBeingGeneratedRef={diagramIsBeingGenerated}
-            />
-          )}
-        }
-        presence={
-          <SpacePresenceAvatars
-            spaceId={currentSpaceId}
-            currentCell={currentCell}
-            inline
-          />
-        }
+        onOpenOrgManager={handleOpenOrgManager}
+        actions={actionsSlot}
+        presence={presenceSlot}
       />
 
       {/* Closed-but-used chat windows: numbered space-chat icons centered just
@@ -2346,13 +1763,13 @@ const UIOverlay = ({
 
       <RepoAnalysisOverlay
         open={analysisOpen}
-        onClose={() => setAnalysisOpen(false)}
+        onClose={handleAnalysisClose}
         repoName={currentDiagramRepo?.full_name || currentDiagramRepo?.name || lastScannedUrl}
       />
       <OrganizationManager
         user={user}
         show={showOrgManager}
-        onClose={() => setShowOrgManager(false)}
+        onClose={handleCloseOrgManager}
       />
       <CodeWorkspace repo={currentDiagramRepo} commitSha={lastCommitSha} />
       <div className={`sidebar-menu ${menuOpen ? 'open' : ''}`}>
@@ -2574,7 +1991,7 @@ const UIOverlay = ({
           per-space localStorage on mount only, so switching spaces must
           remount the chat or the previous space's history persists and the
           debounced persist effects write it into the new space's keys. */}
-      {!trialMode && <ChatWindowInstance key={currentSpaceId ? `primary-${currentSpaceId}` : 'primary-no-space'} windowId={0} spaceId={currentSpaceId} user={user} isOpen={chatOpen} onClose={handleClosePrimaryChat} onCreateObject={onCreateObject} onDiagramGenerated={handleChatDiagramGenerated} onAddChat={() => handleAddChat(0)} onCreatePlan={() => handleCreatePlanWindow(0)} launchRequest={chatLaunchRequest} />}
+      {!trialMode && <ChatWindowInstance key={currentSpaceId ? `primary-${currentSpaceId}` : 'primary-no-space'} windowId={0} spaceId={currentSpaceId} user={user} isOpen={chatOpen} onClose={handleClosePrimaryChat} onCreateObject={onCreateObject} onDiagramGenerated={handleChatDiagramGenerated} onAddChat={chatWindowDispatch.add.get(0)} onCreatePlan={chatWindowDispatch.plan.get(0)} launchRequest={chatLaunchRequest} />}
 
       {/* Extra chat windows - each is an independent LLM chat */}
       {!trialMode && chatWindows.map((id) => (
@@ -2584,11 +2001,11 @@ const UIOverlay = ({
           spaceId={currentSpaceId}
           user={user}
           isOpen
-          onClose={() => handleCloseChat(id)}
+          onClose={chatWindowDispatch.close.get(id)}
           onCreateObject={onCreateObject}
           onDiagramGenerated={handleChatDiagramGenerated}
-          onAddChat={() => handleAddChat(id)}
-          onCreatePlan={() => handleCreatePlanWindow(id)}
+          onAddChat={chatWindowDispatch.add.get(id)}
+          onCreatePlan={chatWindowDispatch.plan.get(id)}
         />
       ))}
 
@@ -2605,7 +2022,7 @@ const UIOverlay = ({
           spaceId={currentSpaceId}
           user={user}
           isOpen={groupChatOpen && !chatLocked}
-          onClose={() => setGroupChatOpen(false)}
+          onClose={handleGroupChatClose}
           onCreateObject={onCreateObject}
           onDiagramGenerated={handleChatDiagramGenerated}
         />
@@ -2616,23 +2033,17 @@ const UIOverlay = ({
           writes don't re-render the whole overlay. */}
       <ProgressToast />
 
-      {/* Notification popup */}
-      {notification.show && (
-        <div className="notification-overlay" onClick={handleScreenClick}>
-          <div className="notification-popup">
-            <span className="notification-icon">✓</span>
-            <span className="notification-message">{notification.message}</span>
-          </div>
-        </div>
-      )}
-
       <PendingChangesPanel />
       <WorkflowModal />
       <PlanModal onEnsureWorkers={handleEnsurePlanWorkers} />
+      <PipelineTaskSync spaceType={spaceType} />
     </>
   );
 };
 
 UIOverlay.displayName = 'UIOverlay';
-export default UIOverlay;
+// memo: App re-renders per drag frame (its objects subscription feeds the 3D
+// scene). With stable props the entire 2D overlay tree stops re-rendering at
+// drag frame-rate.
+export default memo(UIOverlay);
 

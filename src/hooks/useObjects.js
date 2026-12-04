@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react';
+import { useCallback, useEffect, useRef } from 'react';
 import { shallow } from 'zustand/shallow';
 import { useObjectsStore } from '../stores';
 import useConnectionStore from '../stores/connectionStore';
@@ -53,8 +53,11 @@ export function useObjects({ user, currentSpaceId, cameraRef }) {
 
   // NOTE: Removed periodic saving - objects are now saved immediately when modified
   // This is more efficient and prevents unnecessary database writes
-  // Wrapper functions to maintain backward compatibility
-  const handleCreateObject = (type, position = null, extraData = {}) => {
+  // Wrapper functions to maintain backward compatibility.
+  // useCallback: App re-renders per drag frame (its objects subscription feeds
+  // the 3D scene) — a fresh closure here would defeat memo(UIOverlay) and
+  // re-render the whole 2D overlay at frame rate.
+  const handleCreateObject = useCallback((type, position = null, extraData = {}) => {
     return storeHandleCreateObject(
       type,
       position,
@@ -63,7 +66,7 @@ export function useObjects({ user, currentSpaceId, cameraRef }) {
       cameraRef,
       extraData
     );
-  };
+  }, [storeHandleCreateObject, user, currentSpaceId, cameraRef]);
   const handleObjectDelete = (id) => {
     // Get connections from the connection store
     const connections = useConnectionStore.getState().connections;

@@ -1,4 +1,4 @@
-import { useCallback, useState } from 'react';
+import { memo, useCallback, useState } from 'react';
 import usePlanStore from '../stores/planStore';
 import usePlanRunStore from '../stores/planRunStore';
 import { confirmDialog, notify } from '../stores/dialogStore';
@@ -11,7 +11,7 @@ const STATUS_LABELS = {
   to_review: 'Review',
 };
 
-export default function PlanTaskRow({ task }) {
+function PlanTaskRow({ task }) {
   const [removing, setRemoving] = useState(false);
   const completeTask = usePlanStore((s) => s.completeTask);
   const uncompleteTask = usePlanStore((s) => s.uncompleteTask);
@@ -94,3 +94,7 @@ export default function PlanTaskRow({ task }) {
     </div>
   );
 }
+
+// Memoized — task objects keep their identity between unrelated store
+// updates, so untouched rows skip re-rendering when sibling tasks change.
+export default memo(PlanTaskRow);

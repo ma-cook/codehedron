@@ -1,4 +1,4 @@
-import { useMemo, useState, useCallback } from 'react';
+import { memo, useMemo, useState, useCallback } from 'react';
 import { useDiagramStore } from '../stores';
 import useObjectsStore from '../stores/objectsStore';
 import './RepoAnalysisOverlay.css';
@@ -78,6 +78,13 @@ const GROUP_ORDER = [
 
 const ROOT_ENTRY_NAMES = ['main', 'index', 'firebase', 'App'];
 
+// Cheap results for the closed-overlay memo gating in the component below —
+// the store subscriptions must stay live while closed, but the node merge /
+// root sort / filter work is skipped until the overlay is actually shown.
+const EMPTY_MAP = new Map();
+const EMPTY_ROOTS = [];
+const EMPTY_TYPE_COUNTS = {};
+
 const getNodeType = (node, fallbackId = '') => {
   const type = (node?.type || 'unknown').toLowerCase();
   const name = node?.name || node?.id || fallbackId;
@@ -86,9 +93,11 @@ const getNodeType = (node, fallbackId = '') => {
 };
 
 /**
- * Recursive tree row.  Renders one node and its children (if expanded).
+ * Recursive tree row. Memoized: renders one node and its children (if
+ * expanded). The toggle handler is a stable callback (not a per-row closure),
+ * so unchanged rows bail out while ancestors re-render.
  */
-const TreeRow = ({ nodeId, nodes, parentChildMap, depth, expanded, toggle }) => {
+const TreeRow = memo(function TreeRow({ nodeId, nodes, parentChildMap, depth, expanded, onToggle }) {
   const node = nodes.get(nodeId);
   if (!node) return null;
   const children = parentChildMap.get(nodeId);
@@ -102,7 +111,7 @@ const TreeRow = ({ nodeId, nodes, parentChildMap, depth, expanded, toggle }) => 
       <div
         className={`repo-analysis-row ${hasChildren ? 'has-children' : ''}`}
         style={{ paddingLeft: `${depth * 16 + 8}px` }}
-        onClick={hasChildren ? () => toggle(nodeId) : undefined}
+        onClick={hasChildren ? () => onToggle(nodeId) : undefined}
       >
         <span className="repo-analysis-caret">
           {hasChildren ? (isOpen ? '▾' : '▸') : ''}
@@ -126,19 +135,21 @@ const TreeRow = ({ nodeId, nodes, parentChildMap, depth, expanded, toggle }) => 
               parentChildMap={parentChildMap}
               depth={depth + 1}
               expanded={expanded}
-              toggle={toggle}
+              onToggle={onToggle}
             />
           ))}
         </>
       )}
     </>
   );
-};
+});
 
 /**
- * Grouped view — organises root-level nodes into type-based collapsible sections.
+ * Grouped view — organises root-level nodes into type-based collapsible
+ * sections. Memoized: its props are stable store/memo references, so
+ * unrelated overlay re-renders don't re-run the grouping.
  */
-const GroupedView = ({ allNodes, hierarchy, filter, expanded, toggle }) => {
+const GroupedView = memo(function GroupedView({ allNodes, hierarchy, filter, expanded, toggle }) {
   const [groupExpanded, setGroupExpanded] = useState(() => new Set(['component']));
 
   const toggleGroup = useCallback((key) => {
@@ -257,7 +268,7 @@ const GroupedView = ({ allNodes, hierarchy, filter, expanded, toggle }) => {
                     parentChildMap={groupedParentChildMap}
                     depth={0}
                     expanded={expanded}
-                    toggle={toggle}
+                    onToggle={toggle}
                   />
                 ))}
               </div>
@@ -267,7 +278,7 @@ const GroupedView = ({ allNodes, hierarchy, filter, expanded, toggle }) => {
       })}
     </>
   );
-};
+});
 
 const RepoAnalysisOverlay = ({ open, onClose, repoName }) => {
   const graphs = useDiagramStore((s) => s.graphs);
@@ -287,8 +298,11 @@ const RepoAnalysisOverlay = ({ open, onClose, repoName }) => {
     });
   }, []);
 
-  // Build a single combined nodes map from all graphs
+  // Build a single combined nodes map from all graphs. Gated on `open` —
+  // the store subscriptions stay live while the overlay is closed, but
+  // background graph churn must not pay for the merge or the counts pass.
   const { allNodes, typeCounts, totalConnections } = useMemo(() => {
+    if (!open) return { allNodes: EMPTY_MAP, typeCounts: EMPTY_TYPE_COUNTS, totalConnections: 0 };
     const all = new Map();
     const counts = {};
     let conns = 0;
@@ -307,10 +321,11 @@ const RepoAnalysisOverlay = ({ open, onClose, repoName }) => {
       counts[t] = (counts[t] || 0) + 1;
     }
     return { allNodes: all, typeCounts: counts, totalConnections: conns };
-  }, [graphs]);
+  }, [open, graphs]);
 
   // Determine roots / parentChildMap to render the tree
   const { rootIds, parentChildMap } = useMemo(() => {
+    if (!open) return { rootIds: EMPTY_ROOTS, parentChildMap: EMPTY_MAP };
     const pcm = hierarchy?.parentChildMap || new Map();
     const cpm = hierarchy?.childParentMap || new Map();
     const roots = [];
@@ -330,10 +345,11 @@ const RepoAnalysisOverlay = ({ open, onClose, repoName }) => {
       return (na?.name || a).localeCompare(nb?.name || b);
     });
     return { rootIds: roots, parentChildMap: pcm };
-  }, [allNodes, hierarchy]);
+  }, [open, allNodes, hierarchy]);
 
   // Apply name filter — keep ancestors of matched nodes
   const visibleRoots = useMemo(() => {
+    if (!open) return EMPTY_ROOTS;
     const q = filter.trim().toLowerCase();
     if (!q) return rootIds;
     const matchedAncestors = new Set();
@@ -348,7 +364,7 @@ const RepoAnalysisOverlay = ({ open, onClose, repoName }) => {
       if ((node.name || id).toLowerCase().includes(q)) ancestorOf(id);
     }
     return rootIds.filter((id) => matchedAncestors.has(id));
-  }, [filter, rootIds, allNodes, hierarchy]);
+  }, [open, filter, rootIds, allNodes, hierarchy]);
 
   const expandAll = useCallback(() => {
     const ids = new Set();
@@ -457,7 +473,7 @@ const RepoAnalysisOverlay = ({ open, onClose, repoName }) => {
                 parentChildMap={parentChildMap}
                 depth={0}
                 expanded={expanded}
-                toggle={toggle}
+                onToggle={toggle}
               />
             ))
           )}
@@ -467,4 +483,6 @@ const RepoAnalysisOverlay = ({ open, onClose, repoName }) => {
   );
 };
 
-export default RepoAnalysisOverlay;
+// Memoized — the store subscriptions above stay live while closed, so memo
+// keeps background store churn from re-rendering the (nulled) overlay at all.
+export default memo(RepoAnalysisOverlay);

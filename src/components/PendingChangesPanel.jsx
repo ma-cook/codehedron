@@ -1,95 +1,14 @@
-import { useState, useCallback, useMemo } from 'react';
+import { useState, useCallback, useMemo, memo } from 'react';
 import useCodeStore from '../stores/codeStore';
 import { pushCodeToGitHub } from '../services/githubPushService';
-import { diffToHunks } from '../services/context/diffUtils';
+import { computeDiffLines } from '../services/diffLines';
 import './PendingChangesPanel.css';
 
 const MAX_DIFF_LINES = 600;
 
-// Real LCS-based diff (via diffToHunks in diffUtils): unchanged lines stay
-// aligned, so +N/-M reflect ACTUAL changed lines instead of the whole file.
-// The old naive walker advanced both pointers on every mismatch, so a single
-// insertion shifted every subsequent line and reported the entire file as
-// removed + re-added (e.g. +1899/-1885 for a 1-line change).
-function computeDiffLines(original, proposed) {
-  const origContent = (original || '').replace(/\r\n/g, '\n');
-  const propContent = (proposed || '').replace(/\r\n/g, '\n');
-  const origLines = origContent.split('\n');
-  const hunks = diffToHunks(origContent, propContent);
-
-  const lines = [];
-  let origIdx = 0;
-  let propIdx = 0;
-  let searchPos = 0;
-
-  const emitSame = (upTo) => {
-    for (let k = origIdx; k < upTo; k++) {
-      lines.push({ type: 'same', text: origLines[k], origLine: k + 1, propLine: propIdx + 1 });
-      origIdx++;
-      propIdx++;
-    }
-  };
-
-  for (const hunk of hunks) {
-    let pos = origContent.indexOf(hunk.oldString, searchPos);
-    if (pos === -1) pos = origContent.indexOf(hunk.oldString);
-    let startLine = 0;
-    for (let k = 0; k < pos; k++) {
-      if (origContent[k] === '\n') startLine++;
-    }
-    searchPos = pos + hunk.oldString.length;
-
-    if (startLine > origIdx) emitSame(startLine);
-    origIdx = startLine;
-
-    const oldJoined = hunk.oldString;
-    const newJoined = hunk.newString;
-    const oldLs = oldJoined === '' ? [] : oldJoined.split('\n');
-    const newLs = newJoined === '' ? [] : newJoined.split('\n');
-
-    // diffToHunks anchors pure insertions to a run of unchanged lines
-    // (oldString = the anchor, newString = anchor + inserted). Recover the
-    // insertion so those anchor lines render as unchanged instead of being
-    // counted as removed + re-added.
-    let emitRemove = oldLs;
-    let emitAdd = newLs;
-    let anchorLines = [];
-    let anchorFirst = false;
-    if (oldLs.length > 0 && newJoined.length > oldJoined.length) {
-      if (newJoined.startsWith(oldJoined)) {
-        anchorFirst = true; // newFile: ...anchor + inserted...
-        emitAdd = newJoined.slice(oldJoined.length).split('\n');
-        if (emitAdd[0] === '') emitAdd.shift();
-        anchorLines = oldLs;
-        emitRemove = [];
-      } else if (newJoined.endsWith(oldJoined)) {
-        anchorFirst = false; // newFile: ...inserted + anchor...
-        emitAdd = newJoined.slice(0, newJoined.length - oldJoined.length).split('\n');
-        if (emitAdd[emitAdd.length - 1] === '') emitAdd.pop();
-        anchorLines = oldLs;
-        emitRemove = [];
-      }
-    }
-    if (emitAdd.length === 1 && emitAdd[0] === '') emitAdd = [];
-
-    if (anchorFirst) {
-      for (const t of anchorLines) lines.push({ type: 'same', text: t, origLine: origIdx + 1, propLine: propIdx + 1 });
-      for (const t of emitAdd) lines.push({ type: 'add', text: t, propLine: propIdx + anchorLines.length + 1 });
-    } else {
-      for (const t of emitRemove) lines.push({ type: 'remove', text: t, origLine: origIdx + 1 });
-      for (const t of emitAdd) lines.push({ type: 'add', text: t, propLine: propIdx + 1 });
-      for (const t of anchorLines) lines.push({ type: 'same', text: t, origLine: origIdx + 1, propLine: propIdx + emitRemove.length + 1 });
-    }
-
-    origIdx += oldLs.length;
-    propIdx += newLs.length;
-  }
-
-  emitSame(origLines.length);
-  return lines;
-}
-
-function DiffView({ original, proposed }) {
+// Memoized — both props are strings, so unrelated panel re-renders (status
+// flips, expand/collapse) skip the expensive LCS recomputation.
+const DiffView = memo(function DiffView({ original, proposed }) {
   const lines = useMemo(() => computeDiffLines(original, proposed), [original, proposed]);
   const additions = lines.filter(l => l.type === 'add').length;
   const deletions = lines.filter(l => l.type === 'remove').length;
@@ -123,9 +42,9 @@ function DiffView({ original, proposed }) {
       </pre>
     </div>
   );
-}
+});
 
-export default function PendingChangesPanel() {
+function PendingChangesPanel() {
   const pendingChanges = useCodeStore((s) => s.pendingChanges);
   const acceptPendingChange = useCodeStore((s) => s.acceptPendingChange);
   const rejectPendingChange = useCodeStore((s) => s.rejectPendingChange);
@@ -196,6 +115,22 @@ export default function PendingChangesPanel() {
     }
   }, [accepted, clearPendingChanges, setPushStatus, setRepoContext]);
 
+  // Stable row handlers — the per-row lambdas at the call sites stay
+  // one-liners, but the logic no longer churns on every panel render.
+  const toggleExpandedFile = useCallback((filePath) => {
+    setExpandedFile((prev) => (prev === filePath ? null : filePath));
+  }, []);
+
+  const handleAcceptFile = useCallback((e, filePath) => {
+    e.stopPropagation();
+    acceptPendingChange(filePath);
+  }, [acceptPendingChange]);
+
+  const handleRejectFile = useCallback((e, filePath) => {
+    e.stopPropagation();
+    rejectPendingChange(filePath);
+  }, [rejectPendingChange]);
+
   if (pendingChanges.length === 0) return null;
 
   return (
@@ -212,7 +147,7 @@ export default function PendingChangesPanel() {
           <div key={change.filePath} className="pending-change-item">
             <div
               className="pending-change-row"
-              onClick={() => setExpandedFile(expandedFile === change.filePath ? null : change.filePath)}
+              onClick={() => toggleExpandedFile(change.filePath)}
             >
               <span className="pending-change-icon">
                 {change.action === 'create' ? '+' : '~'}
@@ -244,14 +179,14 @@ export default function PendingChangesPanel() {
                 <div className="pending-change-actions">
                   <button
                     className="pending-btn accept-btn"
-                    onClick={(e) => { e.stopPropagation(); acceptPendingChange(change.filePath); }}
+                    onClick={(e) => handleAcceptFile(e, change.filePath)}
                     disabled={change.status === 'accepted'}
                   >
                     Accept
                   </button>
                   <button
                     className="pending-btn reject-btn"
-                    onClick={(e) => { e.stopPropagation(); rejectPendingChange(change.filePath); }}
+                    onClick={(e) => handleRejectFile(e, change.filePath)}
                   >
                     Reject
                   </button>
@@ -297,3 +232,7 @@ export default function PendingChangesPanel() {
     </div>
   );
 }
+
+// Memoized — the panel takes no props and renders null while idle, so parent
+// re-renders cost nothing until pending changes actually exist.
+export default memo(PendingChangesPanel);

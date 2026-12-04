@@ -713,7 +713,21 @@ const Connection = React.memo(
       }
 
       return { textPosition };
-    }, [connectionData, pathData, connection?.id]); // Early return after all hooks are declared
+    }, [connectionData, pathData, connection?.id]);
+
+    // PERFORMANCE: stable position arrays for the memoized HeaderInput and
+    // TextStyleUI children — fresh inline arrays defeated their position ===
+    // comparators on every Connection re-render. Keyed on the memoized
+    // connectionData.midpoint, so they only change when endpoints move.
+    const headerInputPosition = useMemo(() => {
+      const mid = connectionData.midpoint;
+      return [mid[0], mid[1] + 5, mid[2]];
+    }, [connectionData.midpoint]);
+    const textStyleUIPosition = useMemo(() => {
+      const mid = connectionData.midpoint;
+      return [mid[0], mid[1] + 8, mid[2]];
+    }, [connectionData.midpoint]);
+    // Early return after all hooks are declared
     if (!connection) {
       return null;
     }
@@ -817,7 +831,7 @@ const Connection = React.memo(
         {/* Text input UI */}
         {showTextInput && (
           <HeaderInput
-            position={[midpoint[0], midpoint[1] + 5, midpoint[2]]}
+            position={headerInputPosition}
             onTextSubmit={(text) => handleLineTextSubmit(connection.id, text)}
             inputId={`connection-${connection.id}-text`}
             initialText={connectionText}
@@ -826,7 +840,7 @@ const Connection = React.memo(
         {/* Text style UI */}
         {showStyleUI && (
           <TextStyleUI
-            position={[midpoint[0], midpoint[1] + 8, midpoint[2]]}
+            position={textStyleUIPosition}
             onStyleChange={(style) =>
               handleLineTextStyleChange(connection.id, style)
             }

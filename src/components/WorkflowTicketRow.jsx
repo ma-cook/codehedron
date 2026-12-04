@@ -1,4 +1,4 @@
-import { useState, useCallback, useMemo, useEffect, useRef } from 'react';
+import { useState, useCallback, useMemo, useEffect, useRef, memo } from 'react';
 import useWorkflowStore from '../stores/workflowStore';
 import useAuthStore from '../stores/authStore';
 import useCodeStore from '../stores/codeStore';
@@ -34,7 +34,7 @@ function formatAge(isoString) {
   return `${Math.floor(hrs / 24)}d ago`;
 }
 
-export default function WorkflowTicketRow({ ticket }) {
+function WorkflowTicketRow({ ticket }) {
   const [expanded, setExpanded] = useState(false);
   const [actionLoading, setActionLoading] = useState(false);
   const [actionError, setActionError] = useState(null);
@@ -377,3 +377,7 @@ export default function WorkflowTicketRow({ ticket }) {
     </div>
   );
 }
+
+// Memoized — setTickets preserves ticket identities when nothing changed, so
+// untouched rows skip re-rendering on the 15s plan-run poll.
+export default memo(WorkflowTicketRow);

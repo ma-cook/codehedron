@@ -26,6 +26,20 @@ const ObjectUI = React.memo(
     const groupRef = useRef();
     const lastPosition = useRef(null);
 
+    // PERF: the memo comparator below intentionally ignores callback props
+    // (stale-closure hazard). Keep the latest callbacks in a ref, updated on
+    // every render, and invoke them via the ref so a memo-skipped render
+    // never calls a stale closure.
+    const callbacksRef = useRef({});
+    callbacksRef.current = {
+      onTransformToggle,
+      onHeaderToggle,
+      onResizeToggle,
+      onLineColorChange,
+      onDelete,
+      onCodeToggle,
+    };
+
     // Use color picker store
     const openColorPicker = useColorPickerStore(
       (state) => state.openColorPicker
@@ -125,7 +139,7 @@ const ObjectUI = React.memo(
     };
     const handleColorPick = (color) => {
       console.log('Color picked:', color); // Add debug log
-      onLineColorChange?.(color); // Ensure we call the prop function
+      callbacksRef.current.onLineColorChange?.(color); // Ensure we call the prop function
       closeColorPicker(pickerId);
     };
 
@@ -136,7 +150,7 @@ const ObjectUI = React.memo(
         active: showHeader,
         onClick: () => {
           console.log('Header button clicked');
-          onHeaderToggle?.();
+          callbacksRef.current.onHeaderToggle?.();
         },
       },
 
@@ -144,7 +158,7 @@ const ObjectUI = React.memo(
         name: 'transform',
         icon: '✥',
         active: showTransform,
-        onClick: () => onTransformToggle?.(),
+        onClick: () => callbacksRef.current.onTransformToggle?.(),
       },
       // Added Resize Button
       {
@@ -153,13 +167,13 @@ const ObjectUI = React.memo(
         active: false, // Optional: manage active state if needed
         onClick: () => {
           console.log('Resize button clicked');
-          onResizeToggle?.();
+          callbacksRef.current.onResizeToggle?.();
         },
       },
       { name: 'code', icon: '</>', active: false, disabled: !hasCode,
         onClick: () => {
           console.log('Code button clicked');
-          onCodeToggle?.(objectId);
+          callbacksRef.current.onCodeToggle?.(objectId);
         },
       },
       { name: 'color', icon: '🎨' }, // <-- New color tool
@@ -195,7 +209,7 @@ const ObjectUI = React.memo(
             tone: 'danger',
           });
           if (confirmed) {
-            onDelete?.();
+            callbacksRef.current.onDelete?.();
           }
         },
       },
@@ -203,16 +217,16 @@ const ObjectUI = React.memo(
     const handleToolClick = (tool) => {
       switch (tool.name) {
         case 'transform':
-          onTransformToggle();
+          callbacksRef.current.onTransformToggle();
           break;
         case 'header':
-          onHeaderToggle();
+          callbacksRef.current.onHeaderToggle();
           break;
         case 'resize':
-          onResizeToggle();
+          callbacksRef.current.onResizeToggle();
           break;
         case 'code':
-          onCodeToggle?.(objectId);
+          callbacksRef.current.onCodeToggle?.(objectId);
           break;
         case 'color':
           console.log('Opening color picker with pickerId:', pickerId);
