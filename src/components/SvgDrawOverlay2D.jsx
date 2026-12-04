@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { HexColorPicker } from 'react-colorful';
 import useSvgDrawStore from '../stores/svgDrawStore';
 import useDialogStore, { notify } from '../stores/dialogStore';
@@ -115,32 +115,268 @@ function renderSvgElement(el, isDraft) {
   }
 }
 
-const SvgDrawOverlay2D = ({ fullPage = false } = {}) => {
-  // Store slices (narrow selectors keep redraws cheap while drawing).
+// ---------------------------------------------------------------------------
+// Extracted children — each owns the store subscriptions for what it renders,
+// so per-frame draft updates re-render only the canvas subtree instead of the
+// whole panel (parent, toolbar, settings row and syntax preview stay idle).
+// ---------------------------------------------------------------------------
+
+// Memoized single-element renderer. The store replaces `elements` wholesale
+// and never mutates element objects, so unchanged elements keep stable
+// identity and skip re-rendering when a sibling is committed or the draft
+// extends.
+const SvgDrawElement = memo(function SvgDrawElement({ element, isDraft = false }) {
+  return renderSvgElement(element, isDraft);
+});
+
+// Toolbar (tool buttons + history/clear/save/close). Subscribes via narrow
+// selectors so it stays idle while a stroke is drawn: `draft !== null` only
+// flips at stroke start/end, and the element list is read as a boolean
+// emptiness check.
+const SvgDrawToolbar = memo(function SvgDrawToolbar({
+  fullPage,
+  saving,
+  onToolSelect,
+  onSave,
+  onClose,
+}) {
   const tool = useSvgDrawStore((s) => s.tool);
-  const toolSettings = useSvgDrawStore((s) => s.toolSettings);
+  const historyLen = useSvgDrawStore((s) => s.history.length);
+  const futureLen = useSvgDrawStore((s) => s.future.length);
+  const hasElements = useSvgDrawStore((s) => s.elements.length > 0);
+  const hasDraft = useSvgDrawStore((s) => s.draft !== null);
+  const editorTargetPlaneId = useSvgDrawStore((s) => s.editorTargetPlaneId);
+  const setTool = useSvgDrawStore((s) => s.setTool);
+  const undo = useSvgDrawStore((s) => s.undo);
+  const redo = useSvgDrawStore((s) => s.redo);
+  const clearAll = useSvgDrawStore((s) => s.clearAll);
+
+  const saveTitle = editorTargetPlaneId
+    ? 'Save drawing onto the plane'
+    : 'Save drawing as an SVG plane in the space';
+
+  return (
+    <div className="svg-draw-toolbar">
+      <div className="svg-draw-tools">
+        {TOOLS.map(({ key, glyph, label }) => (
+          <button
+            key={key}
+            type="button"
+            className={`svg-draw-tool-btn${tool === key ? ' is-active' : ''}`}
+            onClick={() => {
+              onToolSelect(key);
+              setTool(key);
+            }}
+            title={label}
+            aria-label={label}
+            aria-pressed={tool === key}
+          >
+            {glyph}
+          </button>
+        ))}
+      </div>
+      <div className="svg-draw-history">
+        <button
+          type="button"
+          className="svg-draw-tool-btn"
+          onClick={undo}
+          disabled={historyLen === 0}
+          title="Undo (Ctrl+Z)"
+          aria-label="Undo"
+        >
+          ↩
+        </button>
+        <button
+          type="button"
+          className="svg-draw-tool-btn"
+          onClick={redo}
+          disabled={futureLen === 0}
+          title="Redo (Ctrl+Y)"
+          aria-label="Redo"
+        >
+          ↪
+        </button>
+        <button
+          type="button"
+          className="svg-draw-tool-btn svg-draw-clear"
+          onClick={clearAll}
+          disabled={!hasElements}
+          title="Clear drawing"
+          aria-label="Clear drawing"
+        >
+          ✕
+        </button>
+        <button
+          type="button"
+          className="svg-draw-tool-btn svg-draw-save"
+          onClick={onSave}
+          disabled={saving || (!hasElements && !hasDraft)}
+          title={saveTitle}
+          aria-label={saveTitle}
+        >
+          {saving ? '…' : '💾'}
+        </button>
+        {fullPage && (
+          <button
+            type="button"
+            className="svg-draw-tool-btn svg-draw-close"
+            onClick={onClose}
+            title="Close editor (Esc)"
+            aria-label="Close editor"
+          >
+            ⨯
+          </button>
+        )}
+      </div>
+    </div>
+  );
+});
+
+// Canvas — the only place the committed elements and the live draft render.
+// Owns the elements/draft/canvasSize/tool subscriptions: while a stroke is
+// drawn (draft updates at most once per animation frame through the drag
+// session) only this subtree re-renders, and the memoized SvgDrawElement
+// children with stable identity skip reconciliation.
+const SvgDrawCanvas = memo(function SvgDrawCanvas({
+  svgRef,
+  displayWidth,
+  displayHeight,
+  onPointerDown,
+  onPointerMove,
+  onPointerUp,
+}) {
   const elements = useSvgDrawStore((s) => s.elements);
   const draft = useSvgDrawStore((s) => s.draft);
   const canvasSize = useSvgDrawStore((s) => s.canvasSize);
-  const historyLen = useSvgDrawStore((s) => s.history.length);
-  const futureLen = useSvgDrawStore((s) => s.future.length);
+  const tool = useSvgDrawStore((s) => s.tool);
+  const isTextTool = tool === 'text';
+
+  return (
+    <svg
+      ref={svgRef}
+      className="svg-draw-canvas"
+      width={displayWidth}
+      height={displayHeight}
+      viewBox={`0 0 ${canvasSize.width} ${canvasSize.height}`}
+      style={{ cursor: isTextTool ? 'text' : 'crosshair', touchAction: 'none' }}
+      onPointerDown={onPointerDown}
+      onPointerMove={onPointerMove}
+      onPointerUp={onPointerUp}
+      onPointerCancel={onPointerUp}
+    >
+      <rect
+        x={0}
+        y={0}
+        width={canvasSize.width}
+        height={canvasSize.height}
+        fill="rgba(255,255,255,0.02)"
+      />
+      {elements.map((el) => (
+        <SvgDrawElement key={el.id} element={el} />
+      ))}
+      {draft ? <SvgDrawElement element={draft} isDraft /> : null}
+    </svg>
+  );
+});
+
+// Rebuild throttle for the live syntax preview while a stroke is in progress:
+// the drag session rAF-batches draft updates (once per animation frame), so
+// without a throttle the preview would re-serialize the whole document on
+// every frame.
+const SYNTAX_THROTTLE_MS = 120;
+
+// Live SVG syntax preview — subscribes to the committed elements directly and
+// mirrors the in-progress draft through a throttled store subscription (at
+// most one re-serialization per SYNTAX_THROTTLE_MS while drawing). The mirror
+// converges immediately when the draft is cleared (commit, undo, tool switch)
+// so the preview never shows a stale stroke.
+const SvgDrawSyntaxPreview = memo(function SvgDrawSyntaxPreview() {
+  const elements = useSvgDrawStore((s) => s.elements);
+  const canvasSize = useSvgDrawStore((s) => s.canvasSize);
+  const [draftMirror, setDraftMirror] = useState(null);
+
+  useEffect(() => {
+    let lastFlush = 0;
+    let timer = null;
+    const flushTrailing = () => {
+      timer = null;
+      lastFlush = Date.now();
+      setDraftMirror(useSvgDrawStore.getState().draft);
+    };
+    const unsubscribe = useSvgDrawStore.subscribe((state, prevState) => {
+      if (state.draft === prevState.draft) return;
+      if (state.draft === null) {
+        // Stroke committed/undone/cancelled — drop the mirror at once.
+        if (timer) {
+          clearTimeout(timer);
+          timer = null;
+        }
+        lastFlush = Date.now();
+        setDraftMirror(null);
+        return;
+      }
+      if (timer) return; // a trailing flush is already scheduled
+      const elapsed = Date.now() - lastFlush;
+      if (elapsed >= SYNTAX_THROTTLE_MS) {
+        lastFlush = Date.now();
+        setDraftMirror(state.draft);
+      } else {
+        timer = setTimeout(flushTrailing, SYNTAX_THROTTLE_MS - elapsed);
+      }
+    });
+    return () => {
+      unsubscribe();
+      if (timer) clearTimeout(timer);
+    };
+  }, []);
+
+  // Committed + mirrored draft, serialized through the canonical svgBuilder so
+  // the preview is exactly what gets saved.
+  const svgSyntax = useMemo(
+    () => buildSvgDocument(draftMirror ? [...elements, draftMirror] : elements, canvasSize),
+    [elements, draftMirror, canvasSize]
+  );
+
+  return (
+    <div className="svg-draw-syntax">
+      <div className="svg-draw-syntax-header">
+        <span>SVG</span>
+        <span className="svg-draw-syntax-meta">
+          {elements.length} element{elements.length === 1 ? '' : 's'}
+        </span>
+      </div>
+      <pre
+        className="svg-draw-code"
+        onDoubleClick={() => navigator.clipboard?.writeText(svgSyntax)}
+        title="Double-click to copy"
+      >
+        {svgSyntax}
+      </pre>
+    </div>
+  );
+});
+
+const SvgDrawOverlay2D = ({ fullPage = false } = {}) => {
+  // Store slices the parent still needs: per-tool settings (settings row +
+  // text input), current tool (settings row + pointer routing), the save
+  // target and the editor actions. The element list, draft and history
+  // lengths are subscribed by the extracted children, so per-frame draft
+  // updates re-render only the canvas subtree.
+  const tool = useSvgDrawStore((s) => s.tool);
+  const toolSettings = useSvgDrawStore((s) => s.toolSettings);
+  const canvasSize = useSvgDrawStore((s) => s.canvasSize);
   const editorTargetPlaneId = useSvgDrawStore((s) => s.editorTargetPlaneId);
   const closeEditor = useSvgDrawStore((s) => s.closeEditor);
 
-  const setTool = useSvgDrawStore((s) => s.setTool);
   const setToolColor = useSvgDrawStore((s) => s.setToolColor);
   const setToolSize = useSvgDrawStore((s) => s.setToolSize);
   const beginElement = useSvgDrawStore((s) => s.beginElement);
   const updateDraft = useSvgDrawStore((s) => s.updateDraft);
   const commitDraft = useSvgDrawStore((s) => s.commitDraft);
   const addTextElement = useSvgDrawStore((s) => s.addTextElement);
-  const undo = useSvgDrawStore((s) => s.undo);
-  const redo = useSvgDrawStore((s) => s.redo);
-  const clearAll = useSvgDrawStore((s) => s.clearAll);
 
   // Local UI state
   const [colorPopopen, setColorPopopen] = useState(false);
-  const [dragging, setDragging] = useState(false);
   const [textPlacement, setTextPlacement] = useState(null); // { x, y, value }
   const [saving, setSaving] = useState(false);
   const [viewportWidth, setViewportWidth] = useState(() =>
@@ -148,7 +384,9 @@ const SvgDrawOverlay2D = ({ fullPage = false } = {}) => {
   );
 
   const svgRef = useRef(null);
-  // rAF-batched commit pipeline for the active stroke (dragSession).
+  // rAF-batched commit pipeline for the active stroke (dragSession). The
+  // session no-ops while inactive, so pointer move/up can be forwarded
+  // unconditionally without a `dragging` state re-render.
   const dragSessionRef = useRef(null);
 
   const settings = toolSettings[tool];
@@ -160,13 +398,6 @@ const SvgDrawOverlay2D = ({ fullPage = false } = {}) => {
     : CANVAS_DISPLAY_WIDTH;
   const scale = displayWidth / canvasSize.width;
   const displayHeight = Math.round(canvasSize.height * scale);
-
-  // Live SVG syntax: committed + in-progress draft, serialized through the
-  // canonical svgBuilder so the preview is exactly what gets saved.
-  const svgSyntax = useMemo(
-    () => buildSvgDocument(draft ? [...elements, draft] : elements, canvasSize),
-    [elements, draft, canvasSize]
-  );
 
   // Keep the full-page canvas responsive to window resizes.
   useEffect(() => {
@@ -240,7 +471,6 @@ const SvgDrawOverlay2D = ({ fullPage = false } = {}) => {
         return;
       }
       e.currentTarget.setPointerCapture?.(e.pointerId);
-      setDragging(true);
       beginElement(x, y);
       // rAF-batched commits: at most one updateDraft per frame while the
       // pointer moves, and one final commitDraft on pointerup so the undo
@@ -252,7 +482,6 @@ const SvgDrawOverlay2D = ({ fullPage = false } = {}) => {
           updateDraft(px, py);
         },
         onEnd: () => {
-          setDragging(false);
           commitDraft();
         },
       });
@@ -262,21 +491,20 @@ const SvgDrawOverlay2D = ({ fullPage = false } = {}) => {
   );
 
   // Pointer capture keeps move/up events on the canvas; the session no-ops
-  // while inactive, so these handlers forward events unconditionally.
+  // while inactive, so these handlers forward events unconditionally and
+  // stay referentially stable across strokes.
   const handlePointerMove = useCallback(
     (e) => {
-      if (!dragging) return;
       dragSessionRef.current?.move(e);
     },
-    [dragging]
+    []
   );
 
   const handlePointerUp = useCallback(
     (e) => {
-      if (!dragging) return;
       dragSessionRef.current?.end(e);
     },
-    [dragging]
+    []
   );
 
   // Abort the active stroke if the gesture is cancelled (e.g. touch
@@ -308,6 +536,8 @@ const SvgDrawOverlay2D = ({ fullPage = false } = {}) => {
   );
 
   // --- keyboard shortcuts (undo/redo) ---------------------------------------
+  // Actions are stable on the store, so they are read via getState() and the
+  // effect never needs to re-subscribe.
 
   useEffect(() => {
     const onKeyDown = (e) => {
@@ -318,15 +548,15 @@ const SvgDrawOverlay2D = ({ fullPage = false } = {}) => {
       const key = e.key.toLowerCase();
       if (key === 'z' && !e.shiftKey) {
         e.preventDefault();
-        undo();
+        useSvgDrawStore.getState().undo();
       } else if ((key === 'z' && e.shiftKey) || key === 'y') {
         e.preventDefault();
-        redo();
+        useSvgDrawStore.getState().redo();
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [undo, redo]);
+  }, []);
 
   // Full-page editors close on Escape (unless a dialog is in front).
   useEffect(() => {
@@ -344,23 +574,12 @@ const SvgDrawOverlay2D = ({ fullPage = false } = {}) => {
 
   // --- render helpers ---------------------------------------------------------
 
-  const renderToolButton = ({ key, glyph, label }) => (
-    <button
-      key={key}
-      type="button"
-      className={`svg-draw-tool-btn${tool === key ? ' is-active' : ''}`}
-      onClick={() => {
-        setColorPopopen(false);
-        setTextPlacement(null);
-        setTool(key);
-      }}
-      title={label}
-      aria-label={label}
-      aria-pressed={tool === key}
-    >
-      {glyph}
-    </button>
-  );
+  // Tool selection from the toolbar: dismiss the color popover and any pending
+  // text placement; the toolbar commits the tool change itself.
+  const handleToolSelect = useCallback(() => {
+    setColorPopopen(false);
+    setTextPlacement(null);
+  }, []);
 
   const overlay = (
     <div
@@ -369,70 +588,13 @@ const SvgDrawOverlay2D = ({ fullPage = false } = {}) => {
       aria-modal={fullPage ? 'true' : undefined}
       aria-label={fullPage ? 'SVG drawing editor' : undefined}
     >
-      <div className="svg-draw-toolbar">
-        <div className="svg-draw-tools">{TOOLS.map(renderToolButton)}</div>
-        <div className="svg-draw-history">
-          <button
-            type="button"
-            className="svg-draw-tool-btn"
-            onClick={undo}
-            disabled={historyLen === 0}
-            title="Undo (Ctrl+Z)"
-            aria-label="Undo"
-          >
-            ↩
-          </button>
-          <button
-            type="button"
-            className="svg-draw-tool-btn"
-            onClick={redo}
-            disabled={futureLen === 0}
-            title="Redo (Ctrl+Y)"
-            aria-label="Redo"
-          >
-            ↪
-          </button>
-          <button
-            type="button"
-            className="svg-draw-tool-btn svg-draw-clear"
-            onClick={clearAll}
-            disabled={elements.length === 0}
-            title="Clear drawing"
-            aria-label="Clear drawing"
-          >
-            ✕
-          </button>
-          <button
-            type="button"
-            className="svg-draw-tool-btn svg-draw-save"
-            onClick={handleSave}
-            disabled={saving || (elements.length === 0 && !draft)}
-            title={
-              editorTargetPlaneId
-                ? 'Save drawing onto the plane'
-                : 'Save drawing as an SVG plane in the space'
-            }
-            aria-label={
-              editorTargetPlaneId
-                ? 'Save drawing onto the plane'
-                : 'Save drawing as an SVG plane in the space'
-            }
-          >
-            {saving ? '…' : '💾'}
-          </button>
-          {fullPage && (
-            <button
-              type="button"
-              className="svg-draw-tool-btn svg-draw-close"
-              onClick={handleClose}
-              title="Close editor (Esc)"
-              aria-label="Close editor"
-            >
-              ⨯
-            </button>
-          )}
-        </div>
-      </div>
+      <SvgDrawToolbar
+        fullPage={fullPage}
+        saving={saving}
+        onToolSelect={handleToolSelect}
+        onSave={handleSave}
+        onClose={handleClose}
+      />
 
       <div className="svg-draw-settings">
         <div className="svg-draw-color-wrap">
@@ -497,28 +659,14 @@ const SvgDrawOverlay2D = ({ fullPage = false } = {}) => {
             : undefined
         }
       >
-        <svg
-          ref={svgRef}
-          className="svg-draw-canvas"
-          width={displayWidth}
-          height={displayHeight}
-          viewBox={`0 0 ${canvasSize.width} ${canvasSize.height}`}
-          style={{ cursor: isTextTool ? 'text' : 'crosshair', touchAction: 'none' }}
+        <SvgDrawCanvas
+          svgRef={svgRef}
+          displayWidth={displayWidth}
+          displayHeight={displayHeight}
           onPointerDown={handlePointerDown}
           onPointerMove={handlePointerMove}
           onPointerUp={handlePointerUp}
-          onPointerCancel={handlePointerUp}
-        >
-          <rect
-            x={0}
-            y={0}
-            width={canvasSize.width}
-            height={canvasSize.height}
-            fill="rgba(255,255,255,0.02)"
-          />
-          {elements.map((el) => renderSvgElement(el, false))}
-          {draft && renderSvgElement(draft, true)}
-        </svg>
+        />
         {textPlacement && (
           <input
             className="svg-draw-text-input"
@@ -542,21 +690,7 @@ const SvgDrawOverlay2D = ({ fullPage = false } = {}) => {
         )}
       </div>
 
-      <div className="svg-draw-syntax">
-        <div className="svg-draw-syntax-header">
-          <span>SVG</span>
-          <span className="svg-draw-syntax-meta">
-            {elements.length} element{elements.length === 1 ? '' : 's'}
-          </span>
-        </div>
-        <pre
-          className="svg-draw-code"
-          onDoubleClick={() => navigator.clipboard?.writeText(svgSyntax)}
-          title="Double-click to copy"
-        >
-          {svgSyntax}
-        </pre>
-      </div>
+      <SvgDrawSyntaxPreview />
     </div>
   );
 
