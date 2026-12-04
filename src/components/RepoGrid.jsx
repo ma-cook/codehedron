@@ -11,69 +11,14 @@ const GRID_CELL_PADDING = 5;
 // dependency lists of the memos on every render.
 const EMPTY_OBJECTS = [];
 
-/**
- * Renders a wireframe grid inside each repo container.
- * 2D grid on the front face when only active tasks exist;
- * 3D grid with depth layers when merged tasks are present.
- * Visual style inspired by PerspectiveGrid (lineSegments + ShaderMaterial).
- */
-export default function RepoGrid() {
-  const objects = useObjectsStore((s) => s.objects) || EMPTY_OBJECTS;
-
-  const containers = useMemo(
-    () => objects.filter((o) => o.merfolkData?.isRepoContainer),
-    [objects]
-  );
-
-  // Single pass over the objects array tallies every container's task counts —
-  // the old per-container filter was O(containers × objects) per store write.
-  const gridData = useMemo(() => {
-    const tallies = new Map();
-    for (const o of objects) {
-      const md = o.merfolkData;
-      if (md?.planTaskIndex == null || !md?.repoSlug) continue;
-      const slug = md.repoSlug;
-      let tally = tallies.get(slug);
-      if (!tally) {
-        tally = { active: 0, merged: 0 };
-        tallies.set(slug, tally);
-      }
-      if (md.cleared || md.status === TASK_STATUS.MERGED) {
-        tally.merged++;
-      } else {
-        tally.active++;
-      }
-    }
-
-    return containers.map((container) => {
-      const slug = container.merfolkData?.repoSlug;
-      const tally = tallies.get(slug) || { active: 0, merged: 0 };
-      const { cols, totalRows, totalLayers } = computeGridLayout(tally.active, tally.merged);
-
-      return {
-        id: container.id,
-        position: container.position,
-        scale: container.scale,
-        cols,
-        rows: totalRows,
-        layers: totalLayers,
-        hasMerged: tally.merged > 0,
-      };
-    });
-  }, [containers, objects]);
-
-  return (
-    <>
-      {gridData.map((data) => (
-        <RepoGridLines key={data.id} {...data} />
-      ))}
-    </>
-  );
-}
-
 // Primitive grid-shape props (cols/rows/layers/hasMerged) keep the memo and
 // the geometry cache valid across store writes that cannot affect this
 // container — only a genuine move/resize of THIS container re-renders it.
+//
+// NOTE: declared BEFORE RepoGrid. The built chunk lazily initializes modules,
+// and a memoized sibling referenced as a later `const` from a hoisted parent
+// function hits a temporal-dead-zone access on first render
+// ("Cannot access '<name>' before initialization").
 const RepoGridLines = memo(function RepoGridLines({ position, scale, cols, rows, layers, hasMerged }) {
   const { geometry, material } = useMemo(() => {
     const halfW = scale[0] * 5;
@@ -176,3 +121,63 @@ const RepoGridLines = memo(function RepoGridLines({ position, scale, cols, rows,
 
   return <lineSegments geometry={geometry} material={material} />;
 });
+
+/**
+ * Renders a wireframe grid inside each repo container.
+ * 2D grid on the front face when only active tasks exist;
+ * 3D grid with depth layers when merged tasks are present.
+ * Visual style inspired by PerspectiveGrid (lineSegments + ShaderMaterial).
+ */
+export default function RepoGrid() {
+  const objects = useObjectsStore((s) => s.objects) || EMPTY_OBJECTS;
+
+  const containers = useMemo(
+    () => objects.filter((o) => o.merfolkData?.isRepoContainer),
+    [objects]
+  );
+
+  // Single pass over the objects array tallies every container's task counts —
+  // the old per-container filter was O(containers × objects) per store write.
+  const gridData = useMemo(() => {
+    const tallies = new Map();
+    for (const o of objects) {
+      const md = o.merfolkData;
+      if (md?.planTaskIndex == null || !md?.repoSlug) continue;
+      const slug = md.repoSlug;
+      let tally = tallies.get(slug);
+      if (!tally) {
+        tally = { active: 0, merged: 0 };
+        tallies.set(slug, tally);
+      }
+      if (md.cleared || md.status === TASK_STATUS.MERGED) {
+        tally.merged++;
+      } else {
+        tally.active++;
+      }
+    }
+
+    return containers.map((container) => {
+      const slug = container.merfolkData?.repoSlug;
+      const tally = tallies.get(slug) || { active: 0, merged: 0 };
+      const { cols, totalRows, totalLayers } = computeGridLayout(tally.active, tally.merged);
+
+      return {
+        id: container.id,
+        position: container.position,
+        scale: container.scale,
+        cols,
+        rows: totalRows,
+        layers: totalLayers,
+        hasMerged: tally.merged > 0,
+      };
+    });
+  }, [containers, objects]);
+
+  return (
+    <>
+      {gridData.map((data) => (
+        <RepoGridLines key={data.id} {...data} />
+      ))}
+    </>
+  );
+}

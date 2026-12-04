@@ -46,6 +46,94 @@ function PlanModal({ onEnsureWorkers }) {
   ));
 }
 
+// Tabs + run status + task list. Memoized so a drag/resize frame (a win-only
+// update) re-renders just the small frame element that renders it; the body
+// keeps its own subscriptions for the slices it renders (per-plan loading
+// gate, plan presence, run status) and bails out while the derived props stay
+// referentially stable.
+//
+// NOTE: declared BEFORE PlanWindow. The built chunk lazily initializes
+// modules, and a memoized sibling referenced as a later `const` from a
+// hoisted parent function hits a temporal-dead-zone access on first render
+// ("Cannot access '<name>' before initialization").
+const PlanWindowBody = memo(function PlanWindowBody({
+  planId,
+  view,
+  filteredTasks,
+  todoCount,
+  activeCount,
+  completedCount,
+}) {
+  const plan = usePlanStore((s) => s.plans[planId] || null);
+  // Per-plan gate on the space-wide refresh flag: a global isLoading flip
+  // only re-renders windows whose plan actually shows the loading state.
+  const isLoading = usePlanStore((s) => s.isLoading && !!s.plans[planId]);
+  const run = usePlanRunStore((s) => s.runs[planId]);
+  const setPlanView = usePlanStore((s) => s.setPlanView);
+
+  const runActive = run ? ACTIVE_RUN_STATUSES.includes(run.status) : false;
+  const runError = run?.error || null;
+  const mergeError = run?.mergeError || null;
+
+  return (
+    <>
+      {(runActive || runError) && (
+        <div className={`plan-panel-run-status ${runError ? 'error' : ''}`}>
+          {runError || RUN_LABELS[run?.status] || run?.status}
+          {!runError && mergeError && (
+            <span className="plan-panel-merge-error">{mergeError}</span>
+          )}
+        </div>
+      )}
+
+      <div className="plan-panel-tabs">
+        <button
+          className={`plan-panel-tab ${view === 'todo' ? 'active' : ''}`}
+          onClick={() => setPlanView(planId, 'todo')}
+        >
+          To Do
+          <span className="plan-panel-tab-count">{todoCount}</span>
+        </button>
+        <button
+          className={`plan-panel-tab ${view === 'active' ? 'active' : ''}`}
+          onClick={() => setPlanView(planId, 'active')}
+        >
+          Active
+          <span className="plan-panel-tab-count">{activeCount}</span>
+        </button>
+        <button
+          className={`plan-panel-tab ${view === 'completed' ? 'active' : ''}`}
+          onClick={() => setPlanView(planId, 'completed')}
+        >
+          Completed
+          <span className="plan-panel-tab-count">{completedCount}</span>
+        </button>
+      </div>
+
+      <div className="plan-panel-body">
+        {isLoading && (
+          <div className="plan-panel-empty">Loading plan...</div>
+        )}
+        {!isLoading && !plan && (
+          <div className="plan-panel-empty">
+            No active plan. The LLM will create one when you send a multi-step request.
+          </div>
+        )}
+        {!isLoading && plan && filteredTasks.length === 0 && (
+          <div className="plan-panel-empty">
+            {view === 'todo' && 'All tasks completed!'}
+            {view === 'active' && 'No task is running or waiting for review.'}
+            {view === 'completed' && 'No completed tasks yet.'}
+          </div>
+        )}
+        {filteredTasks.map((task) => (
+          <PlanTaskRow key={task.id} task={task} />
+        ))}
+      </div>
+    </>
+  );
+});
+
 function PlanWindow({ planId, onEnsureWorkers }) {
   const plan = usePlanStore((s) => s.plans[planId] || null);
   const tasks = usePlanStore((s) => s.tasksByPlan[planId] || EMPTY_TASKS);
@@ -366,89 +454,6 @@ function PlanWindow({ planId, onEnsureWorkers }) {
     </div>
   );
 }
-
-// Tabs + run status + task list. Memoized so a drag/resize frame (a win-only
-// update) re-renders just the small frame element above; the body keeps its
-// own subscriptions for the slices it renders (per-plan loading gate, plan
-// presence, run status) and bails out while the derived props stay
-// referentially stable.
-const PlanWindowBody = memo(function PlanWindowBody({
-  planId,
-  view,
-  filteredTasks,
-  todoCount,
-  activeCount,
-  completedCount,
-}) {
-  const plan = usePlanStore((s) => s.plans[planId] || null);
-  // Per-plan gate on the space-wide refresh flag: a global isLoading flip
-  // only re-renders windows whose plan actually shows the loading state.
-  const isLoading = usePlanStore((s) => s.isLoading && !!s.plans[planId]);
-  const run = usePlanRunStore((s) => s.runs[planId]);
-  const setPlanView = usePlanStore((s) => s.setPlanView);
-
-  const runActive = run ? ACTIVE_RUN_STATUSES.includes(run.status) : false;
-  const runError = run?.error || null;
-  const mergeError = run?.mergeError || null;
-
-  return (
-    <>
-      {(runActive || runError) && (
-        <div className={`plan-panel-run-status ${runError ? 'error' : ''}`}>
-          {runError || RUN_LABELS[run?.status] || run?.status}
-          {!runError && mergeError && (
-            <span className="plan-panel-merge-error">{mergeError}</span>
-          )}
-        </div>
-      )}
-
-      <div className="plan-panel-tabs">
-        <button
-          className={`plan-panel-tab ${view === 'todo' ? 'active' : ''}`}
-          onClick={() => setPlanView(planId, 'todo')}
-        >
-          To Do
-          <span className="plan-panel-tab-count">{todoCount}</span>
-        </button>
-        <button
-          className={`plan-panel-tab ${view === 'active' ? 'active' : ''}`}
-          onClick={() => setPlanView(planId, 'active')}
-        >
-          Active
-          <span className="plan-panel-tab-count">{activeCount}</span>
-        </button>
-        <button
-          className={`plan-panel-tab ${view === 'completed' ? 'active' : ''}`}
-          onClick={() => setPlanView(planId, 'completed')}
-        >
-          Completed
-          <span className="plan-panel-tab-count">{completedCount}</span>
-        </button>
-      </div>
-
-      <div className="plan-panel-body">
-        {isLoading && (
-          <div className="plan-panel-empty">Loading plan...</div>
-        )}
-        {!isLoading && !plan && (
-          <div className="plan-panel-empty">
-            No active plan. The LLM will create one when you send a multi-step request.
-          </div>
-        )}
-        {!isLoading && plan && filteredTasks.length === 0 && (
-          <div className="plan-panel-empty">
-            {view === 'todo' && 'All tasks completed!'}
-            {view === 'active' && 'No task is running or waiting for review.'}
-            {view === 'completed' && 'No completed tasks yet.'}
-          </div>
-        )}
-        {filteredTasks.map((task) => (
-          <PlanTaskRow key={task.id} task={task} />
-        ))}
-      </div>
-    </>
-  );
-});
 
 // Memoized — the only prop (onEnsureWorkers) is a useCallback in the parent,
 // so unrelated parent re-renders skip re-mapping the window list.
