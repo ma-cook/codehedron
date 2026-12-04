@@ -3,6 +3,7 @@ import usePlanStore from '../stores/planStore';
 import usePlanRunStore from '../stores/planRunStore';
 import { startPlanRun, stopPlanRun } from '../services/planRunService';
 import PlanTaskRow from './PlanTaskRow';
+import { createDragSession } from '../utils/dragSession';
 import './PlanModal.css';
 
 const RUN_LABELS = {
@@ -65,66 +66,73 @@ function PlanWindow({ planId, onEnsureWorkers }) {
   const [resizing, setResizing] = useState(null);
   const layoutRef = useRef(win);
   layoutRef.current = win;
+  // rAF-batched commit pipeline for the active move/resize gesture
+  // (dragSession): at most one setPlanWindowLayout per frame, with the final
+  // position applied on pointerup.
+  const moveSessionRef = useRef(null);
+  const resizeSessionRef = useRef(null);
+
+  // Compute the bounded layout for a move gesture step.
+  const moveLayout = useCallback((start, e) => {
+    const cl = layoutRef.current;
+    const dx = e.clientX - start.startX;
+    const dy = e.clientY - start.startY;
+    const minX = PLAN_BOUNDS_LEFT;
+    const minY = PLAN_BOUNDS_TOP;
+    const maxX = Math.max(minX, window.innerWidth - PLAN_BOUNDS_MARGIN - cl.width);
+    const maxY = Math.max(minY, window.innerHeight - PLAN_BOUNDS_MARGIN - cl.height);
+    return {
+      x: Math.min(maxX, Math.max(minX, start.startLeft + dx)),
+      y: Math.min(maxY, Math.max(minY, start.startTop + dy)),
+    };
+  }, []);
+
+  // Compute the bounded partial layout for a resize gesture step.
+  const resizeLayout = useCallback((start, e) => {
+    const cl = layoutRef.current;
+    const dx = e.clientX - start.startX;
+    const dy = e.clientY - start.startY;
+    const next = {};
+    const maxW = Math.max(PLAN_MIN_WIDTH, window.innerWidth - PLAN_BOUNDS_MARGIN - cl.x);
+    const maxH = Math.max(PLAN_MIN_HEIGHT, window.innerHeight - PLAN_BOUNDS_MARGIN - cl.y);
+    if (start.edge === 'right' || start.edge === 'corner') {
+      next.width = Math.min(maxW, Math.max(PLAN_MIN_WIDTH, start.startWidth + dx));
+    }
+    if (start.edge === 'left') {
+      const maxNewX = start.startLeft + start.startWidth - PLAN_MIN_WIDTH;
+      const newX = Math.min(maxNewX, Math.max(PLAN_BOUNDS_LEFT, start.startLeft + dx));
+      next.x = newX;
+      next.width = start.startLeft + start.startWidth - newX;
+    }
+    if (start.edge === 'bottom' || start.edge === 'corner') {
+      next.height = Math.min(maxH, Math.max(PLAN_MIN_HEIGHT, start.startHeight + dy));
+    }
+    return next;
+  }, []);
 
   // ── Drag (header) ─────────────────────────────────────────────────────────
 
   useEffect(() => {
     if (!dragging) return undefined;
-    const handleMove = (e) => {
-      const cl = layoutRef.current;
-      const dx = e.clientX - dragging.startX;
-      const dy = e.clientY - dragging.startY;
-      const minX = PLAN_BOUNDS_LEFT;
-      const minY = PLAN_BOUNDS_TOP;
-      const maxX = Math.max(minX, window.innerWidth - PLAN_BOUNDS_MARGIN - cl.width);
-      const maxY = Math.max(minY, window.innerHeight - PLAN_BOUNDS_MARGIN - cl.height);
-      setPlanWindowLayout(planId, {
-        x: Math.min(maxX, Math.max(minX, dragging.startLeft + dx)),
-        y: Math.min(maxY, Math.max(minY, dragging.startTop + dy)),
-      });
-    };
-    const handleUp = () => setDragging(null);
-    document.addEventListener('mousemove', handleMove);
-    document.addEventListener('mouseup', handleUp);
-    return () => {
-      document.removeEventListener('mousemove', handleMove);
-      document.removeEventListener('mouseup', handleUp);
-    };
-  }, [dragging, planId, setPlanWindowLayout]);
+    moveSessionRef.current = createDragSession({
+      onMove: (e) => setPlanWindowLayout(planId, moveLayout(dragging, e)),
+      onEnd: () => setDragging(null),
+    });
+    moveSessionRef.current.begin();
+    return undefined;
+  }, [dragging, planId, setPlanWindowLayout, moveLayout]);
 
   // ── Resize (edge/corner handles) ──────────────────────────────────────────
 
   useEffect(() => {
     if (!resizing) return undefined;
-    const handleMove = (e) => {
-      const cl = layoutRef.current;
-      const dx = e.clientX - resizing.startX;
-      const dy = e.clientY - resizing.startY;
-      const next = {};
-      const maxW = Math.max(PLAN_MIN_WIDTH, window.innerWidth - PLAN_BOUNDS_MARGIN - cl.x);
-      const maxH = Math.max(PLAN_MIN_HEIGHT, window.innerHeight - PLAN_BOUNDS_MARGIN - cl.y);
-      if (resizing.edge === 'right' || resizing.edge === 'corner') {
-        next.width = Math.min(maxW, Math.max(PLAN_MIN_WIDTH, resizing.startWidth + dx));
-      }
-      if (resizing.edge === 'left') {
-        const maxNewX = resizing.startLeft + resizing.startWidth - PLAN_MIN_WIDTH;
-        const newX = Math.min(maxNewX, Math.max(PLAN_BOUNDS_LEFT, resizing.startLeft + dx));
-        next.x = newX;
-        next.width = resizing.startLeft + resizing.startWidth - newX;
-      }
-      if (resizing.edge === 'bottom' || resizing.edge === 'corner') {
-        next.height = Math.min(maxH, Math.max(PLAN_MIN_HEIGHT, resizing.startHeight + dy));
-      }
-      setPlanWindowLayout(planId, next);
-    };
-    const handleUp = () => setResizing(null);
-    document.addEventListener('mousemove', handleMove);
-    document.addEventListener('mouseup', handleUp);
-    return () => {
-      document.removeEventListener('mousemove', handleMove);
-      document.removeEventListener('mouseup', handleUp);
-    };
-  }, [resizing, planId, setPlanWindowLayout]);
+    resizeSessionRef.current = createDragSession({
+      onMove: (e) => setPlanWindowLayout(planId, resizeLayout(resizing, e)),
+      onEnd: () => setResizing(null),
+    });
+    resizeSessionRef.current.begin();
+    return undefined;
+  }, [resizing, planId, setPlanWindowLayout, resizeLayout]);
 
   const handleDragStart = (e) => {
     if (e.target.closest('button') || e.target.closest('input')) return;
@@ -133,8 +141,8 @@ function PlanWindow({ planId, onEnsureWorkers }) {
     setDragging({
       startX: e.clientX,
       startY: e.clientY,
-      startLeft: layoutRef.current.x,
-      startTop: layoutRef.current.y,
+      startLeft: win.x,
+      startTop: win.y,
     });
   };
 
@@ -151,6 +159,34 @@ function PlanWindow({ planId, onEnsureWorkers }) {
       startLeft: layoutRef.current.x,
     });
   };
+
+  // Window-level pointer routing for the active move/resize gesture. The
+  // sessions no-op while inactive, so these listeners live for the window's
+  // lifetime: moves commit at most one setPlanWindowLayout per frame,
+  // pointerup applies the final position and clears the gesture state, and
+  // pointercancel aborts (keeping the last committed layout).
+  useEffect(() => {
+    const routeMove = (e) => {
+      moveSessionRef.current?.move(e);
+      resizeSessionRef.current?.move(e);
+    };
+    const routeUp = (e) => {
+      moveSessionRef.current?.end(e);
+      resizeSessionRef.current?.end(e);
+    };
+    const routeCancel = () => {
+      moveSessionRef.current?.cancel();
+      resizeSessionRef.current?.cancel();
+    };
+    window.addEventListener('pointermove', routeMove);
+    window.addEventListener('pointerup', routeUp);
+    window.addEventListener('pointercancel', routeCancel);
+    return () => {
+      window.removeEventListener('pointermove', routeMove);
+      window.removeEventListener('pointerup', routeUp);
+      window.removeEventListener('pointercancel', routeCancel);
+    };
+  }, []);
 
   // ── Inline title editing ──────────────────────────────────────────────────
 
