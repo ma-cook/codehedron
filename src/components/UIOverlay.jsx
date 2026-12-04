@@ -1510,6 +1510,13 @@ const UIOverlay = ({
     setViewMode(useUIOverlayStore.getState().viewMode === '3d' ? '2d' : '3d');
   }, [setViewMode]);
 
+  // Track whether the user has explicitly toggled visibility.
+  // (Declared BEFORE the slot memos: their dependency arrays read these refs
+  // during render — a later declaration is a temporal-dead-zone crash.)
+  const userHasManuallyToggled = useRef(false);
+  // Track when a diagram was auto-generated (GitHub scan, markdown upload, etc.)
+  const diagramIsBeingGenerated = useRef(false);
+
   // handleRescan closes over scan state that changes per render; memoized
   // TopActionCluster needs a stable prop, so route through the latest closure.
   const handleRescanRef = useRef(handleRescan);
@@ -1617,11 +1624,6 @@ const UIOverlay = ({
   const handleLogout = useCallback(() => {
     signOut();
   }, []);
-
-  // Track whether the user has explicitly toggled visibility.
-  const userHasManuallyToggled = useRef(false);
-  // Track when a diagram was auto-generated (GitHub scan, markdown upload, etc.)
-  const diagramIsBeingGenerated = useRef(false);
 
   // Connection lines are intentionally NOT auto-shown. They only appear when the
   // user explicitly clicks the "show all connection lines" button
