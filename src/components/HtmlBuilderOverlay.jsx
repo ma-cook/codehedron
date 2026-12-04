@@ -38,6 +38,7 @@ import {
   FX_TEXT_GLOW_PRESETS,
   elementFxClassNames,
 } from '../services/htmlMarkupService';
+import { createDragSession } from '../utils/dragSession';
 import './HtmlBuilderOverlay.css';
 
 // Toolbar metadata for the store's tool ids (see HTML_BUILDER_TOOLS).
@@ -162,6 +163,8 @@ const HtmlBuilderOverlay = () => {
   const scaleRef = useRef(1);
   // Active pointer gesture: { kind: 'draw'|'move'|'resize', ... }
   const dragRef = useRef(null);
+  // rAF-batched commit pipeline for the active gesture (dragSession).
+  const dragSessionRef = useRef(null);
 
   // --- canvas scale (fit the logical page into the stage area) -------------
   const scale = useMemo(() => {
@@ -238,6 +241,9 @@ const HtmlBuilderOverlay = () => {
   }, []);
 
   // Window-level pointer tracking for the active gesture (draw/move/resize).
+  // Commits are rAF-batched via the shared drag session: the store updates at
+  // most once per frame during the gesture, and the final position is applied
+  // on pointerup so history records exactly one entry per drag.
   const attachWindowDrag = useCallback(() => {
     const onMove = (ev) => {
       const d = dragRef.current;
@@ -264,8 +270,6 @@ const HtmlBuilderOverlay = () => {
       }
     };
     const onUp = () => {
-      window.removeEventListener('pointermove', onMove);
-      window.removeEventListener('pointerup', onUp);
       const d = dragRef.current;
       dragRef.current = null;
       if (d && d.kind === 'draw') {
@@ -273,9 +277,27 @@ const HtmlBuilderOverlay = () => {
         if (s.commitDraft()) s.setTool('select');
       }
     };
-    window.addEventListener('pointermove', onMove);
-    window.addEventListener('pointerup', onUp);
+    dragSessionRef.current = createDragSession({ onMove, onEnd: onUp });
   }, [pushHistorySnapshot, toLogical]);
+
+  // Window-level pointer routing for the active gesture. The session itself
+  // no-ops while inactive, so these listeners can live for the overlay's
+  // lifetime: moves are coalesced to ≤1 store commit per frame, pointerup
+  // applies the final position and runs the gesture's end handler, and
+  // pointercancel aborts cleanly (drops the pending position).
+  useEffect(() => {
+    const routeMove = (ev) => dragSessionRef.current?.move(ev);
+    const routeUp = (ev) => dragSessionRef.current?.end(ev);
+    const routeCancel = () => dragSessionRef.current?.cancel();
+    window.addEventListener('pointermove', routeMove);
+    window.addEventListener('pointerup', routeUp);
+    window.addEventListener('pointercancel', routeCancel);
+    return () => {
+      window.removeEventListener('pointermove', routeMove);
+      window.removeEventListener('pointerup', routeUp);
+      window.removeEventListener('pointercancel', routeCancel);
+    };
+  }, []);
 
   // --- canvas gestures -----------------------------------------------------
   const handleCanvasPointerDown = (e) => {
@@ -290,6 +312,7 @@ const HtmlBuilderOverlay = () => {
       s.beginElement(pt.x, pt.y);
       dragRef.current = { kind: 'draw' };
       attachWindowDrag();
+      dragSessionRef.current.begin();
     } else if (PLACE_TOOLS.has(s.tool)) {
       if (s.addElement(s.tool, pt)) s.setTool('select');
     }
@@ -310,6 +333,7 @@ const HtmlBuilderOverlay = () => {
       prevElements: s.elements,
     };
     attachWindowDrag();
+    dragSessionRef.current.begin();
   };
 
   const handleResizePointerDown = (e, el, axis) => {
@@ -328,6 +352,7 @@ const HtmlBuilderOverlay = () => {
       prevElements: s.elements,
     };
     attachWindowDrag();
+    dragSessionRef.current.begin();
   };
 
   // --- in-place text editing -------------------------------------------------

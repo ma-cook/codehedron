@@ -4,6 +4,7 @@ import useSvgDrawStore from '../stores/svgDrawStore';
 import useDialogStore, { notify } from '../stores/dialogStore';
 import { buildSvgDocument } from '../services/svgBuilder';
 import { saveSvgPlane, saveSvgToPlane } from '../services/svgPlaneService';
+import { createDragSession } from '../utils/dragSession';
 
 // ---------------------------------------------------------------------------
 // SvgDrawOverlay2D — drawing panel for SVG spaces.
@@ -147,6 +148,8 @@ const SvgDrawOverlay2D = ({ fullPage = false } = {}) => {
   );
 
   const svgRef = useRef(null);
+  // rAF-batched commit pipeline for the active stroke (dragSession).
+  const dragSessionRef = useRef(null);
 
   const settings = toolSettings[tool];
   const isTextTool = tool === 'text';
@@ -239,24 +242,50 @@ const SvgDrawOverlay2D = ({ fullPage = false } = {}) => {
       e.currentTarget.setPointerCapture?.(e.pointerId);
       setDragging(true);
       beginElement(x, y);
+      // rAF-batched commits: at most one updateDraft per frame while the
+      // pointer moves, and one final commitDraft on pointerup so the undo
+      // history records exactly one entry per stroke. Pointercancel goes
+      // through the same onEnd and commits the partial stroke.
+      dragSessionRef.current = createDragSession({
+        onMove: (ev) => {
+          const [px, py] = toCanvasPoint(ev.clientX, ev.clientY);
+          updateDraft(px, py);
+        },
+        onEnd: () => {
+          setDragging(false);
+          commitDraft();
+        },
+      });
+      dragSessionRef.current.begin();
     },
-    [toCanvasPoint, isTextTool, beginElement]
+    [toCanvasPoint, isTextTool, beginElement, updateDraft, commitDraft]
   );
 
+  // Pointer capture keeps move/up events on the canvas; the session no-ops
+  // while inactive, so these handlers forward events unconditionally.
   const handlePointerMove = useCallback(
     (e) => {
       if (!dragging) return;
-      const [x, y] = toCanvasPoint(e.clientX, e.clientY);
-      updateDraft(x, y);
+      dragSessionRef.current?.move(e);
     },
-    [dragging, toCanvasPoint, updateDraft]
+    [dragging]
   );
 
-  const handlePointerUp = useCallback(() => {
-    if (!dragging) return;
-    setDragging(false);
-    commitDraft();
-  }, [dragging, commitDraft]);
+  const handlePointerUp = useCallback(
+    (e) => {
+      if (!dragging) return;
+      dragSessionRef.current?.end(e);
+    },
+    [dragging]
+  );
+
+  // Abort the active stroke if the gesture is cancelled (e.g. touch
+  // interrupted); the session's onEnd commits the partial stroke.
+  useEffect(() => {
+    const routeCancel = () => dragSessionRef.current?.cancel();
+    window.addEventListener('pointercancel', routeCancel);
+    return () => window.removeEventListener('pointercancel', routeCancel);
+  }, []);
 
   // --- text tool ------------------------------------------------------------
 
