@@ -6,10 +6,10 @@ import { screenRecorder } from '../../services/screenRecordingService';
 import { markdownDiagramService } from '../../services/markdownDiagramService';
 import { processCsvFile } from '../../services/csvDiagramService';
 import useWorkflowStore from '../../stores/workflowStore';
-import usePlanStore from '../../stores/planStore';
 import RecordingFormatPrompt from '../RecordingFormatPrompt';
 import ObjectSearch from '../ObjectSearch';
 import TemplateMenu from './TemplateMenu';
+import TopbarPlanMenu from './TopbarPlanMenu';
 
 // Self-contained theme toggle: subscribes only to the theme store, so it
 // re-renders exclusively on theme change. Exported so UIOverlay's early-return
@@ -340,14 +340,7 @@ const TopActionCluster = ({
           >
             ☰
           </button>
-          <button
-            className="top-bar-btn plan-btn"
-            onClick={() => usePlanStore.getState().togglePrimaryPlanWindow()}
-            title="Plan - View LLM task plan"
-            aria-label="Open plan"
-          >
-            ☑
-          </button>
+          <TopbarPlanMenu />
 
           {spaceType !== 'earth' && spaceType !== 'github_control_panel' && (
             <TemplateMenu onCreateObject={onCreateObject} />

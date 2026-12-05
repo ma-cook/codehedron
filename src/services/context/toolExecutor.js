@@ -17,6 +17,7 @@ import usePlanStore from '../../stores/planStore';
 import usePlanRunStore from '../../stores/planRunStore';
 import useAuthStore from '../../stores/authStore';
 import { completeTaskApi } from '../planApiService';
+import { notifyFileEdited } from '../fileChangeService';
 import { getNodeInfo, getDependencies, findPath, searchNodes, getCommunityInfo, getCommunityNodes, searchCommunities, getLspDefinition, getLspReferences, getLspTypeInfo, getLspCallGraph, getLspOverview } from './graphQuery';
 import { computeSubAgentTools } from './toolProvider';
 import { SKILL_MANAGEMENT_TOOL_DEFS } from './skillManager';
@@ -1272,6 +1273,24 @@ function resolvePlanStateForTool(planContext) {
   return { store, planId, ...store.getPlanState(planId) };
 }
 
+// Broadcast a successful edit/write: other windows and other users' LLMs get
+// a freshness marker for the file, and the plan's activity feed records who
+// touched it. Fire-and-forget — a failed broadcast never fails the edit.
+function notifyFileEditedForTool(filePath, planContext) {
+  try {
+    const { plan } = resolvePlanStateForTool(planContext);
+    notifyFileEdited({
+      spaceId: planContext?.spaceId || plan?.spaceId || null,
+      filePath,
+      planId: plan ? plan.id : null,
+      planTitle: plan?.title || null,
+      windowId: planContext?.windowId ?? null,
+      providerId: planContext?.providerId || null,
+      model: planContext?.model || null,
+    });
+  } catch { /* non-fatal */ }
+}
+
 export async function executeTool(name, args, githubContext, fileTree = [], { runSubAgent, depth = 0, planContext } = {}) {
   await Promise.race([
     Promise.all([waitForContentStoreHydration(), waitForBase64StoreHydration()]),
@@ -2080,6 +2099,7 @@ export async function executeTool(name, args, githubContext, fileTree = [], { ru
       await persistFileContent(storeId, filePath, updated);
       console.log(`[Edit] ${filePath}: persisted (round-trip integrity check ran)`);
       editedFileSnapshots.set(filePath, updated);
+      notifyFileEditedForTool(filePath, planContext);
 
       const oldLines = cleanedOldString.split('\n');
       const newLines = newString.split('\n');
@@ -2141,6 +2161,7 @@ export async function executeTool(name, args, githubContext, fileTree = [], { ru
       }
       await persistFileContent(storeId, filePath, content);
       editedFileSnapshots.set(filePath, content);
+      notifyFileEditedForTool(filePath, planContext);
 
       // Register the new path in the cached repo tree so subsequent rounds'
       // FILE TREE sees model-created files (previously they stayed invisible
@@ -2311,7 +2332,7 @@ export async function executeTool(name, args, githubContext, fileTree = [], { ru
     }
 
     case 'get_plan': {
-      const { plan, tasks } = resolvePlanStateForTool(planContext);
+      const { store, planId, plan, tasks } = resolvePlanStateForTool(planContext);
       if (!plan) return { success: true, content: 'No active plan. Call create_plan to start one.' };
       const todoTasks = tasks.filter((t) => t.status === 'todo');
       const completedTasks = tasks.filter((t) => t.status === 'completed');
@@ -2323,6 +2344,40 @@ export async function executeTool(name, args, githubContext, fileTree = [], { ru
         output += `\nCompleted:\n${completedTasks.map((t, i) => `  ${i + 1}. ${t.text} (by ${t.userName})`).join('\n')}`;
       }
       if (tasks.length === 0) output += '\nNo tasks yet. Use add_task to add one.';
+
+      // Cross-user visibility: other LLMs assigned to this plan (any browser)
+      // and what they last did, so workers never duplicate effort. Own
+      // identity (this window's user + provider + model) is filtered out.
+      const ownUser = useAuthStore.getState().getUser();
+      const ownUserId = ownUser?.uid || ownUser?.sub || 'anonymous';
+      const ownKey = `${ownUserId}\0${planContext?.providerId || ''}\0${planContext?.model || ''}`;
+      const assignments = (store.assignmentsByPlan[planId] || []).filter(
+        (a) => `${a.userId}\0${a.providerId}\0${a.model}` !== ownKey
+      );
+      if (assignments.length > 0) {
+        output += `\nOther LLMs assigned to this plan:\n${
+          assignments.map((a) => `  - ${a.userName}${a.model ? ` (${a.model})` : ''}`).join('\n')
+        }`;
+      }
+      const activity = (store.activityByPlan[planId] || [])
+        .filter((a) => `${a.userId}\0${a.providerId}\0${a.model}` !== ownKey)
+        .slice(0, 10);
+      if (activity.length > 0) {
+        const describe = (a) => {
+          const who = a.userName || 'another LLM';
+          const what = a.kind === 'file_edited'
+            ? `edited ${a.detail || 'a file'}`
+            : a.kind === 'task_claimed'
+              ? `started task "${a.detail || ''}"`
+              : a.kind === 'task_completed'
+                ? `completed task "${a.detail || ''}"`
+                : a.kind === 'prompt'
+                  ? `was asked: "${a.detail || ''}"`
+                  : a.kind;
+          return `  - ${who} ${what}`;
+        };
+        output += `\nRecent activity by other workers (newest first):\n${activity.map(describe).join('\n')}`;
+      }
       return { success: true, content: output };
     }
 

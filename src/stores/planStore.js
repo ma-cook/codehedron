@@ -8,12 +8,22 @@ import {
   completeTaskApi,
   uncompleteTaskApi,
   removeTaskApi,
+  upsertPlanAssignmentApi,
+  removePlanAssignmentApi,
+  addPlanActivityApi,
   subscribeToPlan,
   emitPlanTaskCreated,
   emitPlanTaskUpdated,
   emitPlanTaskDeleted,
   emitPlanUpdated,
+  emitPlanAssignment,
+  emitPlanAssignmentRemoved,
+  emitPlanActivity,
 } from '../services/planApiService';
+import useAuthStore from './authStore';
+import useLlmStore from './llmStore';
+import usePlanRunStore from './planRunStore';
+import usePlanChatStore from './planChatStore';
 
 /**
  * Plan overlay store — tracks LLM-created task plans for the current space.
@@ -160,25 +170,104 @@ function normalizeTask(row) {
   };
 }
 
+function normalizeAssignment(row) {
+  if (!row) return null;
+  return {
+    id: row.id,
+    planId: row.plan_id || row.planId,
+    spaceId: row.space_id || row.spaceId,
+    userId: row.user_id || row.userId,
+    userName: row.user_name || row.userName,
+    providerId: row.provider_id ?? row.providerId ?? '',
+    model: row.model ?? '',
+    assignedAt: row.assigned_at || row.assignedAt,
+    lastActiveAt: row.last_active_at || row.lastActiveAt,
+  };
+}
+
+function normalizeActivity(row) {
+  if (!row) return null;
+  return {
+    id: row.id,
+    planId: row.plan_id || row.planId,
+    userId: row.user_id || row.userId || '',
+    userName: row.user_name || row.userName || '',
+    providerId: row.provider_id ?? row.providerId ?? '',
+    model: row.model ?? '',
+    kind: row.kind,
+    detail: row.detail || null,
+    createdAt: row.created_at || row.createdAt,
+  };
+}
+
+const assignmentKey = (a) => `${a.userId}\0${a.providerId}\0${a.model}`;
+
+// Upsert one assignment into assignmentsByPlan (by user+provider+model).
+function upsertAssignmentLocal(set, planId, assignment) {
+  set((state) => {
+    const list = state.assignmentsByPlan[planId] || [];
+    const key = assignmentKey(assignment);
+    const next = list.some((a) => assignmentKey(a) === key)
+      ? list.map((a) => (assignmentKey(a) === key ? assignment : a))
+      : [...list, assignment];
+    return { assignmentsByPlan: { ...state.assignmentsByPlan, [planId]: next } };
+  });
+}
+
+// The user + provider + model identity behind a chat window's binding. Window
+// 0 mirrors the global LLM store; other windows carry per-window localStorage
+// config. Used for server-side assignment records so other users can see
+// which LLM works each plan.
+function readWindowLlmIdentity(windowId) {
+  try {
+    if (windowId === 0) {
+      const s = useLlmStore.getState();
+      return { providerId: s.providerId || '', model: s.selectedModel || '' };
+    }
+    return {
+      providerId: JSON.parse(localStorage.getItem(`llm:window:${windowId}:providerId`) || 'null') || '',
+      model: JSON.parse(localStorage.getItem(`llm:window:${windowId}:selectedModel`) || 'null') || '',
+    };
+  } catch {
+    return { providerId: '', model: '' };
+  }
+}
+
+function currentUserIdentity(llmIdentity) {
+  const user = useAuthStore.getState().getUser();
+  return {
+    userId: user?.uid || user?.sub || 'anonymous',
+    userName: user?.name || user?.email || 'Anonymous',
+    ...(llmIdentity || {}),
+  };
+}
+
 // Replace the whole multi-plan payload (REST /all or plan:sync).
 function applyPlansPayload(set, planRows) {
   const plans = {};
   const tasksByPlan = {};
+  const assignmentsByPlan = {};
+  const activityByPlan = {};
   const planOrder = [];
   for (const row of planRows || []) {
     const plan = normalizePlan(row);
     if (!plan) continue;
     plans[plan.id] = plan;
     tasksByPlan[plan.id] = (row.tasks || []).map(normalizeTask);
+    assignmentsByPlan[plan.id] = (row.assignments || []).map(normalizeAssignment).filter(Boolean);
+    // Server rows are newest-first; keep that order for display.
+    activityByPlan[plan.id] = (row.activity || []).map(normalizeActivity).filter(Boolean);
     planOrder.push(plan.id);
   }
-  set({ plans, tasksByPlan, planOrder });
+  set({ plans, tasksByPlan, assignmentsByPlan, activityByPlan, planOrder });
 }
 
 const usePlanStore = create((set, get) => ({
   plans: {},           // planId -> plan
   tasksByPlan: {},     // planId -> Task[]
   planOrder: [],       // planId[] in creation order (oldest first)
+  assignmentsByPlan: {}, // planId -> Assignment[] (LLMs bound to the plan)
+  activityByPlan: {},    // planId -> Activity[] (newest first, capped at 50)
   windowPlan: {},      // chat windowId -> planId binding
   planWindows: {},     // planId -> { x, y, width, height, isExpanded, zIndex }
   openPlanWindows: [], // planId[] in open order
@@ -195,6 +284,7 @@ const usePlanStore = create((set, get) => ({
     if (!spaceId) {
       set({
         plans: {}, tasksByPlan: {}, planOrder: [],
+        assignmentsByPlan: {}, activityByPlan: {},
         windowPlan: {}, planWindows: {}, openPlanWindows: [],
         viewByPlan: {}, spaceId: null, isLoading: false, _unsub: null,
       });
@@ -265,6 +355,43 @@ const usePlanStore = create((set, get) => ({
         set((state) => ({
           plans: { ...state.plans, [normalized.id]: normalized },
         }));
+      },
+      onAssignment: (assignment) => {
+        const normalized = normalizeAssignment(assignment);
+        if (!normalized?.planId) return;
+        if (!get().plans[normalized.planId]) {
+          get().refreshAll();
+          return;
+        }
+        upsertAssignmentLocal(set, normalized.planId, normalized);
+      },
+      onAssignmentRemoved: ({ planId, userId, providerId, model }) => {
+        set((state) => {
+          const list = state.assignmentsByPlan[planId];
+          if (!list) return state;
+          const next = list.filter(
+            (a) => !(a.userId === userId && a.providerId === (providerId || '') && a.model === (model || ''))
+          );
+          if (next.length === list.length) return state;
+          return { assignmentsByPlan: { ...state.assignmentsByPlan, [planId]: next } };
+        });
+      },
+      onActivity: (activity) => {
+        const normalized = normalizeActivity(activity);
+        if (!normalized?.planId || !get().plans[normalized.planId]) return;
+        set((state) => {
+          const list = state.activityByPlan[normalized.planId] || [];
+          if (list.some((a) => a.id === normalized.id)) return state;
+          return {
+            activityByPlan: {
+              ...state.activityByPlan,
+              [normalized.planId]: [normalized, ...list].slice(0, 50),
+            },
+          };
+        });
+      },
+      onPlanDeleted: (planId) => {
+        get().removePlanLocally(planId);
       },
       onSync: (data) => {
         if (Array.isArray(data?.plans)) {
@@ -345,13 +472,112 @@ const usePlanStore = create((set, get) => ({
     return plan;
   },
 
-  bindPlanToWindow: (windowId, planId) => {
+  // Bind a chat window (and the LLM it hosts) to a plan. Persists locally,
+  // records the assignment server-side so other users see which LLM works
+  // the plan, and removes this identity's assignment from the plan the
+  // window previously worked (when no other window still holds it).
+  bindPlanToWindow: (windowId, planId, llmIdentity) => {
     if (windowId == null || !planId) return;
+    const { spaceId, windowPlan } = get();
+    const previousPlanId = windowPlan[windowId] || null;
+    if (previousPlanId === planId) return;
+    const identity = currentUserIdentity(llmIdentity || readWindowLlmIdentity(windowId));
+
     set((state) => {
-      const windowPlan = { ...state.windowPlan, [windowId]: planId };
-      persistBindings(state.spaceId, windowPlan);
-      return { windowPlan };
+      const next = { ...state.windowPlan, [windowId]: planId };
+      persistBindings(state.spaceId, next);
+      return { windowPlan: next };
     });
+
+    if (!spaceId || !get().plans[planId]) return;
+
+    upsertPlanAssignmentApi(planId, identity)
+      .then((assignment) => {
+        if (!assignment) return;
+        const normalized = normalizeAssignment(assignment);
+        upsertAssignmentLocal(set, planId, normalized);
+        emitPlanAssignment(assignment, spaceId);
+      })
+      .catch(() => { /* non-fatal */ });
+
+    get().logPlanActivity(planId, 'assigned', null, llmIdentity || readWindowLlmIdentity(windowId));
+
+    const stillHoldsPrevious = Object.values(get().windowPlan).includes(previousPlanId);
+    if (
+      previousPlanId
+      && previousPlanId !== planId
+      && !stillHoldsPrevious
+      && get().plans[previousPlanId]
+    ) {
+      removePlanAssignmentApi(previousPlanId, identity)
+        .then(() => {
+          emitPlanAssignmentRemoved(previousPlanId, identity, spaceId);
+        })
+        .catch(() => { /* non-fatal */ });
+    }
+  },
+
+  // Append to a plan's activity feed (local + server + socket broadcast).
+  // Fire-and-forget: activity is a visibility aid, never a control flow.
+  logPlanActivity: (planId, kind, detail, llmIdentity) => {
+    const { spaceId } = get();
+    if (!spaceId || !planId || !get().plans[planId]) return;
+    const identity = currentUserIdentity(llmIdentity || null);
+    addPlanActivityApi(planId, { ...identity, kind, detail })
+      .then((row) => {
+        if (!row) return;
+        const normalized = normalizeActivity(row);
+        set((state) => {
+          const list = state.activityByPlan[planId] || [];
+          if (list.some((a) => a.id === normalized.id)) return state;
+          return {
+            activityByPlan: { ...state.activityByPlan, [planId]: [normalized, ...list].slice(0, 50) },
+          };
+        });
+        emitPlanActivity(row, spaceId);
+      })
+      .catch(() => { /* non-fatal */ });
+  },
+
+  // Drop a plan from all local state (deleted locally or via socket relay).
+  // Cleans bindings, windows, shared chat history and run status; the API
+  // call + broadcast are the caller's job (planRunService.deletePlan).
+  removePlanLocally: (planId) => {
+    if (!planId) return;
+    set((state) => {
+      if (!state.plans[planId]) return state;
+      const plans = { ...state.plans };
+      delete plans[planId];
+      const tasksByPlan = { ...state.tasksByPlan };
+      delete tasksByPlan[planId];
+      const assignmentsByPlan = { ...state.assignmentsByPlan };
+      delete assignmentsByPlan[planId];
+      const activityByPlan = { ...state.activityByPlan };
+      delete activityByPlan[planId];
+      const viewByPlan = { ...state.viewByPlan };
+      delete viewByPlan[planId];
+      const windowPlan = {};
+      for (const [windowId, boundPlanId] of Object.entries(state.windowPlan)) {
+        if (boundPlanId !== planId) windowPlan[windowId] = boundPlanId;
+      }
+      persistBindings(state.spaceId, windowPlan);
+      const planWindows = { ...state.planWindows };
+      delete planWindows[planId];
+      persistWindowLayouts(state.spaceId, planWindows);
+      return {
+        plans,
+        tasksByPlan,
+        assignmentsByPlan,
+        activityByPlan,
+        viewByPlan,
+        windowPlan,
+        planWindows,
+        planOrder: state.planOrder.filter((id) => id !== planId),
+        openPlanWindows: state.openPlanWindows.filter((id) => id !== planId),
+      };
+    });
+    usePlanChatStore.getState().removePlan(planId);
+    usePlanRunStore.getState().reset(planId);
   },
 
   renamePlan: async (planId, title) => {

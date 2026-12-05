@@ -26,6 +26,25 @@ const PLAN_DEFAULT_LAYOUT = { x: 8, y: 64, width: 380, height: 480 };
 
 const EMPTY_TASKS = [];
 const EMPTY_WIN = { ...PLAN_DEFAULT_LAYOUT, zIndex: 1800 };
+const EMPTY_WORKERS = [];
+const EMPTY_ACTIVITY = [];
+
+// Compact label for an activity row, shared by the chip list rendering.
+function describeActivity(entry) {
+  switch (entry.kind) {
+    case 'assigned': return 'was assigned to this plan';
+    case 'prompt': return `asked: "${entry.detail || ''}"`;
+    case 'task_claimed': return `started task "${entry.detail || ''}"`;
+    case 'task_completed': return `completed task "${entry.detail || ''}"`;
+    case 'file_edited': return `edited ${entry.detail || 'a file'}`;
+    default: return entry.kind;
+  }
+}
+
+function shortModelLabel(model) {
+  if (!model) return '';
+  return model.length > 26 ? `${model.slice(0, 24)}…` : model;
+}
 
 function PlanModal({ onEnsureWorkers }) {
   const openPlanWindows = usePlanStore((s) => s.openPlanWindows);
@@ -70,6 +89,9 @@ const PlanWindowBody = memo(function PlanWindowBody({
   const isLoading = usePlanStore((s) => s.isLoading && !!s.plans[planId]);
   const run = usePlanRunStore((s) => s.runs[planId]);
   const setPlanView = usePlanStore((s) => s.setPlanView);
+  // Cross-user visibility: LLMs assigned to this plan + recent activity.
+  const assignments = usePlanStore((s) => s.assignmentsByPlan[planId] || EMPTY_WORKERS);
+  const activity = usePlanStore((s) => s.activityByPlan[planId] || EMPTY_ACTIVITY);
 
   const runActive = run ? ACTIVE_RUN_STATUSES.includes(run.status) : false;
   const runError = run?.error || null;
@@ -82,6 +104,39 @@ const PlanWindowBody = memo(function PlanWindowBody({
           {runError || RUN_LABELS[run?.status] || run?.status}
           {!runError && mergeError && (
             <span className="plan-panel-merge-error">{mergeError}</span>
+          )}
+        </div>
+      )}
+
+      {(assignments.length > 0 || activity.length > 0) && (
+        <div className="plan-panel-workers">
+          {assignments.length > 0 && (
+            <div className="plan-panel-worker-chips">
+              {assignments.map((a) => (
+                <span
+                  key={a.id}
+                  className="plan-panel-worker-chip"
+                  title={`${a.userName}${a.model ? ` · ${a.model}` : ''}`}
+                >
+                  {a.userName}
+                  {a.model ? ` · ${shortModelLabel(a.model)}` : ''}
+                </span>
+              ))}
+            </div>
+          )}
+          {activity.length > 0 && (
+            <details className="plan-panel-activity">
+              <summary>Recent activity</summary>
+              <ul className="plan-panel-activity-list">
+                {activity.slice(0, 15).map((a) => (
+                  <li key={a.id}>
+                    <span className="plan-panel-activity-who">{a.userName || 'An LLM'}</span>
+                    {' '}
+                    {describeActivity(a)}
+                  </li>
+                ))}
+              </ul>
+            </details>
           )}
         </div>
       )}

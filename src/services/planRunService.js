@@ -9,7 +9,9 @@ import {
   heartbeatTaskApi,
   releaseTaskApi,
   removeTaskApi,
+  deletePlanApi,
   emitPlanTaskUpdated,
+  emitPlanDeleted,
 } from './planApiService';
 import {
   createTicket,
@@ -305,12 +307,51 @@ async function releaseClaim(handle, reason) {
   }
 }
 
+// Cross-user digest for plan-run prompts: what OTHER users' LLMs on this
+// plan have been doing (assignments + recent activity), so concurrent
+// workers on different browsers don't duplicate each other's effort.
+function buildSharedContextNote(planId) {
+  try {
+    const store = usePlanStore.getState();
+    const ownUser = useAuthStore.getState().getUser();
+    const ownUserId = ownUser?.uid || ownUser?.sub || 'anonymous';
+    const assignments = (store.assignmentsByPlan[planId] || [])
+      .filter((a) => a.userId !== ownUserId);
+    const activity = (store.activityByPlan[planId] || [])
+      .filter((a) => a.userId !== ownUserId)
+      .slice(0, 8);
+    if (assignments.length === 0 && activity.length === 0) return null;
+    const lines = [];
+    if (assignments.length > 0) {
+      lines.push(
+        `Assigned LLMs: ${assignments.map((a) => `${a.userName}${a.model ? ` (${a.model})` : ''}`).join(', ')}`
+      );
+    }
+    const describe = (a) => {
+      switch (a.kind) {
+        case 'assigned': return 'was assigned to this plan';
+        case 'prompt': return `asked: "${a.detail || ''}"`;
+        case 'task_claimed': return `started task "${a.detail || ''}"`;
+        case 'task_completed': return `completed task "${a.detail || ''}"`;
+        case 'file_edited': return `edited ${a.detail || 'a file'}`;
+        default: return a.kind;
+      }
+    };
+    for (const a of activity) {
+      lines.push(`- ${a.userName || 'an LLM'} ${describe(a)}`);
+    }
+    return lines.join('\n');
+  } catch {
+    return null;
+  }
+}
+
 async function executeTask(handle, coordinates, task) {
   const { owner, repo } = coordinates;
   const plan = usePlanStore.getState().getPlanState(handle.planId).plan;
   const auth = useAuthStore.getState().authState;
   const user = auth.user;
-  const prompt = buildOrchestratedPlanRunPrompt(plan, task);
+  const prompt = buildOrchestratedPlanRunPrompt(plan, task, buildSharedContextNote(handle.planId));
 
   usePlanRunStore.getState().setStatus(handle.planId, 'running');
   usePlanRunStore.getState().setCurrentTask(handle.planId, task.id);
@@ -499,6 +540,7 @@ async function runPlan(handle) {
         defaultBranch
       );
       if (outcome === 'merged') {
+        usePlanStore.getState().logPlanActivity(handle.planId, 'task_completed', reviewTask.text?.slice(0, 80) || null);
         usePlanRunStore.getState().setLastFailedTaskId(handle.planId, null);
         continue;
       }
@@ -518,6 +560,7 @@ async function runPlan(handle) {
       claimToken: claim.claimToken,
     };
     applyPlanTask(claim.task);
+    usePlanStore.getState().logPlanActivity(handle.planId, 'task_claimed', claim.task.text?.slice(0, 80) || null);
 
     const task = usePlanStore.getState().getPlanState(handle.planId).tasks
       .find((item) => item.id === claim.task.id)
@@ -525,6 +568,7 @@ async function runPlan(handle) {
     const outcome = await executeTask(handle, coordinates, task);
     handle.activeClaim = null;
     if (outcome === 'merged') {
+      usePlanStore.getState().logPlanActivity(handle.planId, 'task_completed', task.text?.slice(0, 80) || null);
       usePlanRunStore.getState().setLastFailedTaskId(handle.planId, null);
       continue;
     }
@@ -634,5 +678,48 @@ export async function deletePlanTask(task) {
     };
   });
 
+  return true;
+}
+
+// Delete a whole plan: stop its run, reject linked workflow tickets and close
+// their PRs, delete the plan server-side (tasks/assignments/activity
+// cascade), then drop every local trace (bindings, windows, shared chat
+// history, run status) and broadcast the deletion to other clients.
+export async function deletePlan(planId) {
+  if (!planId) return false;
+  const store = usePlanStore.getState();
+  const plan = store.plans[planId];
+  if (!plan) return false;
+
+  if (activeRuns.has(planId)) {
+    await stopPlanRun(planId);
+  }
+
+  const coordinates = getRepoCoordinates();
+  const tasks = store.tasksByPlan[planId] || [];
+  const ticketIds = new Set(tasks.map((t) => t.ticketId).filter(Boolean));
+  const taskIds = new Set(tasks.map((t) => t.id));
+  const tickets = await fetchTickets(plan.spaceId);
+  const linkedTickets = tickets.filter(
+    (item) => ticketIds.has(item.id) || taskIds.has(item.planTaskId)
+  );
+
+  for (const ticket of linkedTickets) {
+    if (ticket.status === 'merged' || ticket.status === 'rejected') continue;
+    if (coordinates.owner && coordinates.repo) {
+      await closePlanPullRequest({ owner: coordinates.owner, repo: coordinates.repo, ticket });
+    }
+    await rejectPlanTicket(ticket, 'Plan deleted');
+  }
+
+  try {
+    await deletePlanApi(planId);
+  } catch (err) {
+    console.warn('[PlanRun] Failed to delete plan:', err.message);
+    return false;
+  }
+
+  usePlanStore.getState().removePlanLocally(planId);
+  emitPlanDeleted(planId, plan.spaceId);
   return true;
 }

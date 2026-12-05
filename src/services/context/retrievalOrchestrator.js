@@ -12,6 +12,7 @@ import { RagPipeline } from './ragPipeline';
 import { buildSearchReplaceBlock } from './diffUtils';
 import { joinChunks } from './chunkIndex';
 import { recordFileRead } from './toolState';
+import { getFileChange } from '../fileChangeService';
 import useLlmEditActivityStore from '../../stores/llmEditActivityStore';
 import useCodeStore from '../../stores/codeStore';
 
@@ -894,6 +895,42 @@ export async function sendWithRetrieval({
   // C2: per-file count of duplicate-read rounds and the last round a targeted
   // read-stall nudge was injected, to avoid spamming the same file.
   const readStallNudgeRound = new Map();
+  // Freshness guard: when this run last saw each file (successful read_file
+  // / edit / write), and which externally-changed files it has already been
+  // warned about. An external change (another window's LLM or another user)
+  // newer than the stamp means the model's in-context copy may be stale.
+  const runFileStamps = new Map();
+  const staleNotedPaths = new Set();
+
+  // True when the recorded change was made by this run's own window (its
+  // edits are tracked separately via editedFilePaths and never need a note).
+  const isOwnChange = (change) =>
+    change.source === 'local'
+    && change.originWindowId != null
+    && change.originWindowId === planContext?.windowId
+    && (change.originSpaceId == null
+      || change.originSpaceId === planContext?.spaceId);
+
+  // External change newer than anything this run has seen for the file.
+  const externalChangeFor = (toolName, args) => {
+    const path = normalizePath(
+      toolName === 'read_file' ? args?.path : args?.filePath
+    );
+    if (!path) return null;
+    const change = getFileChange(path);
+    if (!change || isOwnChange(change)) return null;
+    if (change.at <= (runFileStamps.get(path) || 0)) return null;
+    return { path, change };
+  };
+
+  const staleNoteFor = (external) => {
+    if (!external || staleNotedPaths.has(external.path)) return null;
+    staleNotedPaths.add(external.path);
+    const who = external.change.planTitle
+      ? `the LLM working plan "${external.change.planTitle}"`
+      : 'another session';
+    return `[Harness: ${external.path} was modified by ${who} after you last saw it. Your in-context copy may be stale — re-read ${external.path} with read_file before relying on it or applying further edits.]`;
+  };
 
   // Fix 2: track sub-agent spawns per task to enforce hard cap and dedupe prompts.
   const subAgentSpawnCount = { value: 0 };
@@ -1868,6 +1905,13 @@ export async function sendWithRetrieval({
             ? normalizePath(tc.arguments.filePath)
             : undefined;
         onToolProgress?.({ tool: tc.name, index: idx + 1, total: totalTools, status: 'executing', filePath: _progressFilePath });
+        // Freshness guard: one harness note per externally-changed file per
+        // run, attached to the tool result so the model learns its cached
+        // copy is outdated instead of fighting confusing edit mismatches.
+        let staleNote = null;
+        if (tc.name === 'read_file' || tc.name === 'edit' || tc.name === 'write') {
+          staleNote = staleNoteFor(externalChangeFor(tc.name, tc.arguments));
+        }
         try {
           const result = await executeWithRetry(tc, () => executeTool(tc.name, tc.arguments, githubContext, fileTree, { runSubAgent, depth: 0, planContext }));
           if (tc.name === 'read_file' && result._fullContent) {
@@ -1880,6 +1924,7 @@ export async function sendWithRetrieval({
               originalFileContents.set(fp, result._fullContent.replace(/\r\n/g, '\n'));
               originalFileSource.set(fp, { source: 'github', lastUpdated: null });
             }
+            if (fp) runFileStamps.set(fp, Date.now());
           }
           if ((tc.name === 'edit' || tc.name === 'write') && result.success && tc.arguments?.filePath) {
             if (currentMode !== 'edit') {
@@ -1895,6 +1940,7 @@ export async function sendWithRetrieval({
               originalFileContents.delete(fp);
               originalFileSource.delete(fp);
               editedFilePaths.add(fp);
+              runFileStamps.set(fp, Date.now());
             }
           }
           const toolDuration = Math.round(performance.now() - toolStart);
@@ -1906,7 +1952,14 @@ export async function sendWithRetrieval({
             error: result.success ? null : new Error(result.content?.slice(0, 100)),
           });
           onToolProgress?.({ tool: tc.name, index: idx + 1, total: totalTools, status: 'done', filePath: _progressFilePath });
-          toolResults.push({ tc, result: { success: result.success, content: result.content }, error: null });
+          toolResults.push({
+            tc,
+            result: {
+              success: result.success,
+              content: staleNote ? `${staleNote}\n\n${result.content}` : result.content,
+            },
+            error: null,
+          });
         } catch (error) {
           const toolDuration = Math.round(performance.now() - toolStart);
           globalMonitor.recordTool({
@@ -1918,7 +1971,14 @@ export async function sendWithRetrieval({
           });
           console.warn(`[ToolRound] Tool ${tc.name} failed:`, error.message);
           onToolProgress?.({ tool: tc.name, index: idx + 1, total: totalTools, status: 'error' });
-          toolResults.push({ tc, result: { success: false, content: `Error: ${error.message}` }, error });
+          toolResults.push({
+            tc,
+            result: {
+              success: false,
+              content: staleNote ? `${staleNote}\n\nError: ${error.message}` : `Error: ${error.message}`,
+            },
+            error,
+          });
         }
       }
 

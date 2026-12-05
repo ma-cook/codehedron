@@ -75,6 +75,36 @@ export async function removeTaskApi(planId, taskId) {
   return taskId;
 }
 
+export async function deletePlanApi(planId) {
+  return api.delete(`/api/plans/${planId}`);
+}
+
+export async function upsertPlanAssignmentApi(planId, { userId, userName, providerId, model }) {
+  return api.post(`/api/plans/${planId}/assignments`, {
+    userId: userId || 'anonymous',
+    userName: userName || 'Anonymous',
+    providerId: providerId || '',
+    model: model || '',
+  });
+}
+
+export async function removePlanAssignmentApi(planId, { userId, providerId, model }) {
+  return api.delete(`/api/plans/${planId}/assignments`, {
+    body: { userId: userId || 'anonymous', providerId: providerId || '', model: model || '' },
+  });
+}
+
+export async function addPlanActivityApi(planId, { userId, userName, providerId, model, kind, detail }) {
+  return api.post(`/api/plans/${planId}/activity`, {
+    userId: userId || '',
+    userName: userName || '',
+    providerId: providerId || '',
+    model: model || '',
+    kind,
+    detail: detail || null,
+  });
+}
+
 export async function claimNextTaskApi(planId, { retryTaskId } = {}) {
   return api.post(`/api/plans/${planId}/claim-next`, { retryTaskId: retryTaskId || null });
 }
@@ -98,7 +128,10 @@ export async function setTaskErrorApi(planId, taskId, lastError) {
 // ── Socket subscription ───────────────────────────────────────────────
 
 export function subscribeToPlan(spaceId, callbacks) {
-  const { onTaskCreated, onTaskUpdated, onTaskDeleted, onPlanUpdated, onSync } = callbacks;
+  const {
+    onTaskCreated, onTaskUpdated, onTaskDeleted, onPlanUpdated, onSync,
+    onAssignment, onAssignmentRemoved, onActivity, onPlanDeleted,
+  } = callbacks;
 
   const unsubs = [
     onSocket('plan:task:created', (data) => {
@@ -112,6 +145,18 @@ export function subscribeToPlan(spaceId, callbacks) {
     }),
     onSocket('plan:updated', (data) => {
       if (data?.spaceId === spaceId) onPlanUpdated?.(data.plan);
+    }),
+    onSocket('plan:assignment', (data) => {
+      if (data?.spaceId === spaceId) onAssignment?.(data.assignment);
+    }),
+    onSocket('plan:assignment:removed', (data) => {
+      if (data?.spaceId === spaceId) onAssignmentRemoved?.(data);
+    }),
+    onSocket('plan:activity', (data) => {
+      if (data?.spaceId === spaceId) onActivity?.(data.activity);
+    }),
+    onSocket('plan:deleted', (data) => {
+      if (data?.spaceId === spaceId) onPlanDeleted?.(data.planId);
     }),
     onSocket('plan:sync', (data) => {
       onSync?.(data);
@@ -137,6 +182,22 @@ export function emitPlanTaskDeleted(taskId, planId, spaceId) {
 
 export function emitPlanUpdated(plan, spaceId) {
   emitSocket('plan:updated', { plan, spaceId });
+}
+
+export function emitPlanAssignment(assignment, spaceId) {
+  emitSocket('plan:assignment', { assignment, spaceId });
+}
+
+export function emitPlanAssignmentRemoved(planId, identity, spaceId) {
+  emitSocket('plan:assignment:removed', { planId, ...identity, spaceId });
+}
+
+export function emitPlanActivity(activity, spaceId) {
+  emitSocket('plan:activity', { activity, spaceId });
+}
+
+export function emitPlanDeleted(planId, spaceId) {
+  emitSocket('plan:deleted', { planId, spaceId });
 }
 
 export function emitPlanSync(spaceId) {

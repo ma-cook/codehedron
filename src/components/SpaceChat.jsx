@@ -50,6 +50,9 @@ import { registerPlanWorker, unregisterPlanWorker } from '../services/planWorker
 import { createDragSession } from '../utils/dragSession';
 import { useShallow } from 'zustand/react/shallow';
 import usePlanStore from '../stores/planStore';
+import usePlanChatStore, { readPersistedPlanMessages } from '../stores/planChatStore';
+import { initFileChangeSync } from '../services/fileChangeService';
+import PlanAssignMenu from './PlanAssignMenu';
 import {
   isEncryptedSecret,
   readStoredSecret,
@@ -341,6 +344,8 @@ const EMPTY_GROUP_LLM_SLICE = {
   setSelectedModel: null,
   setReasoningEffort: null,
 };
+// Constant plan slice for group-only windows — they never render plan UI.
+const EMPTY_PLAN_BINDING = { boundPlanId: null, planOptions: [] };
 
 const SpaceChat = ({ spaceId, user, isOpen, onClose, onCreateObject, onDiagramGenerated, onAddChat, onCreatePlan, windowId = 0, layout, onLayoutChange, launchRequest, variant = 'ai' }) => {
   const isPrimary = windowId === 0;
@@ -471,6 +476,20 @@ const SpaceChat = ({ spaceId, user, isOpen, onClose, onCreateObject, onDiagramGe
     const persisted = loadPersistedMode(spaceId, windowId);
     return AI_CHAT_MODES.includes(persisted) ? persisted : 'plan';
   });
+  // Plan binding for this window + the space's plan list (for the assignment
+  // dropdown). Group-only windows select a constant slice and never re-render
+  // on plan store churn.
+  const {
+    boundPlanId, planOptions,
+  } = usePlanStore(useShallow((s) => (
+    isGroupOnly ? EMPTY_PLAN_BINDING : {
+      boundPlanId: s.windowPlan[windowId] || null,
+      planOptions: s.planOrder.map((id) => s.plans[id]).filter(Boolean),
+    }
+  )));
+  const boundPlanIdRef = useRef(boundPlanId);
+  boundPlanIdRef.current = boundPlanId;
+  const [planMenuOpen, setPlanMenuOpen] = useState(false);
   // Group-only windows never render plan/code history — skip the per-mount
   // localStorage JSON.parse they would otherwise pay on every space switch.
   const [planMessages, setPlanMessages] = useState(() =>
@@ -524,7 +543,14 @@ const SpaceChat = ({ spaceId, user, isOpen, onClose, onCreateObject, onDiagramGe
   useEffect(() => {
     if (isGroupOnly) return undefined;
     return () => {
-      persistMessages(spaceIdRef.current, 'plan', planMessagesRef.current, windowId);
+      // Bound windows flush the shared plan store (its own persist is
+      // debounced); unbound windows keep the per-window localStorage key.
+      const boundId = boundPlanIdRef.current;
+      if (boundId) {
+        usePlanChatStore.getState().flushNow(boundId);
+      } else {
+        persistMessages(spaceIdRef.current, 'plan', planMessagesRef.current, windowId);
+      }
       persistMessages(spaceIdRef.current, 'code', codeMessagesRef.current, windowId);
     };
   }, [windowId, isGroupOnly]);
@@ -609,8 +635,9 @@ const SpaceChat = ({ spaceId, user, isOpen, onClose, onCreateObject, onDiagramGe
   }, [spaceId, windowId]);
 
   // A window is already significant if it carries its own persisted provider
-  // config or plan/code messages — e.g. it was reopened from an archive after a
-  // reload, where the in-session significance flags were lost.
+  // config or plan/code messages — e.g. it was reopened from an archive after
+  // a reload, where the in-session significance flags were lost. A bound
+  // window's plan-scoped shared history counts too.
   useEffect(() => {
     if (windowId < 0 || !spaceId) return;
     try {
@@ -618,10 +645,11 @@ const SpaceChat = ({ spaceId, user, isOpen, onClose, onCreateObject, onDiagramGe
       const hasOwnApiKey = localStorage.getItem(`llm:window:${windowId}:apiKey`) !== null;
       const hasMessages =
         loadPersistedMessages(spaceId, 'plan', windowId).length > 0 ||
-        loadPersistedMessages(spaceId, 'code', windowId).length > 0;
+        loadPersistedMessages(spaceId, 'code', windowId).length > 0 ||
+        (boundPlanId ? readPersistedPlanMessages(spaceId, boundPlanId).length > 0 : false);
       if (hasOwnProvider || hasOwnApiKey || hasMessages) markSignificant();
     } catch { /* ignore */ }
-  }, [spaceId, windowId, markSignificant]);
+  }, [spaceId, windowId, boundPlanId, markSignificant]);
 
   const setWindowProvider = useCallback((id) => {
     setWindowLlm((prev) => ({ ...prev, providerId: id, selectedModel: null }));
@@ -688,11 +716,62 @@ const SpaceChat = ({ spaceId, user, isOpen, onClose, onCreateObject, onDiagramGe
     if (spaceId) usePlanStore.getState().initSpace(spaceId);
   }, [spaceId]);
 
+  // Shared plan transcripts + cross-LLM file freshness live per space.
+  useEffect(() => {
+    if (!spaceId) return;
+    usePlanChatStore.getState().initSpace(spaceId);
+    initFileChangeSync(spaceId);
+  }, [spaceId]);
+
+  // Unbound plan-mode windows adopt the oldest plan so their tool calls and
+  // run dispatch land on an explicit plan with a shared transcript (they
+  // previously fell back to the primary plan silently, with private history).
+  useEffect(() => {
+    if (isGroupOnly || chatMode !== 'plan' || !spaceId || boundPlanId) return;
+    const { planOrder, windowPlan, bindPlanToWindow } = usePlanStore.getState();
+    const primaryId = planOrder[0];
+    if (!primaryId || windowPlan[windowId] === primaryId) return;
+    bindPlanToWindow(windowId, primaryId, {
+      providerId: windowLlm.providerId || '',
+      model: windowLlm.selectedModel || '',
+    });
+  }, [isGroupOnly, chatMode, spaceId, windowId, boundPlanId, windowLlm]);
+
+  // Binding a plan adopts its shared transcript as this window's plan-mode
+  // history: an LLM assigned to a plan continues where the previous LLM left
+  // off. The window's legacy per-window transcript seeds the plan history
+  // when the plan has none yet (pre-feature conversations).
+  useEffect(() => {
+    if (isGroupOnly || !spaceId || !boundPlanId) return;
+    usePlanChatStore.getState().ensureLoaded(
+      boundPlanId,
+      loadPersistedMessages(spaceId, 'plan', windowId),
+    );
+    setPlanMessages(usePlanChatStore.getState().messagesByPlan[boundPlanId] || []);
+  }, [isGroupOnly, spaceId, boundPlanId, windowId]);
+
+  // Mirror the shared transcript into local state while this window is idle —
+  // a sending window owns its local array until the stream commits, other
+  // windows follow plan-store writes live.
+  useEffect(() => {
+    if (isGroupOnly || !boundPlanId || streaming) return undefined;
+    let last = usePlanChatStore.getState().messagesByPlan[boundPlanId];
+    return usePlanChatStore.subscribe(() => {
+      const next = usePlanChatStore.getState().messagesByPlan[boundPlanId];
+      if (next !== last) {
+        last = next;
+        setPlanMessages(next || []);
+      }
+    });
+  }, [isGroupOnly, boundPlanId, streaming]);
+
   useEffect(() => {
     const handleObjectsCleared = () => {
       setMessages([]);
       setPlanMessages([]);
       setCodeMessages([]);
+      const planId = boundPlanIdRef.current;
+      if (planId) usePlanChatStore.getState().applyUpdater(planId, []);
     };
     window.addEventListener('space-objects-cleared', handleObjectsCleared);
     return () => window.removeEventListener('space-objects-cleared', handleObjectsCleared);
@@ -803,10 +882,11 @@ const SpaceChat = ({ spaceId, user, isOpen, onClose, onCreateObject, onDiagramGe
   }, [spaceId, chatMode, hasMore, loadingMore]);
 
   useEffect(() => {
-    if (isGroupOnly) return undefined;
+    // Bound windows persist through the shared plan store instead.
+    if (isGroupOnly || boundPlanId) return undefined;
     const timer = setTimeout(() => persistMessages(spaceId, 'plan', planMessages, windowId), 1000);
     return () => clearTimeout(timer);
-  }, [spaceId, planMessages, windowId, isGroupOnly]);
+  }, [spaceId, planMessages, windowId, isGroupOnly, boundPlanId]);
 
   useEffect(() => {
     if (isGroupOnly) return undefined;
@@ -831,9 +911,23 @@ const SpaceChat = ({ spaceId, user, isOpen, onClose, onCreateObject, onDiagramGe
   // eslint-disable-next-line react-hooks/exhaustive-deps -- extra dep is a deliberate cache-invalidation key; not referenced in the body by design
   }, [input, spaceId, user, markSignificant]);
 
+  // Plan-mode message writes: bound windows commit through the shared
+  // per-plan store so every window on the plan sees the same transcript;
+  // unbound windows keep their private per-window state. An explicit planId
+  // (snapshotted at send start) keeps one send atomic across rebinding.
+  const setPlanMessagesShared = useCallback((updater, planId = boundPlanIdRef.current) => {
+    if (planId) {
+      const next = usePlanChatStore.getState().applyUpdater(planId, updater);
+      setPlanMessages(next);
+    } else {
+      setPlanMessages(updater);
+    }
+  }, []);
+
   const handlePlanSend = useCallback(async () => {
     const text = input.trim();
     if (!text || streaming) return;
+    const sendPlanId = boundPlanIdRef.current;
 
     setLlmError(null);
     setInput('');
@@ -843,7 +937,7 @@ const SpaceChat = ({ spaceId, user, isOpen, onClose, onCreateObject, onDiagramGe
     // silently falls back to index keys against the stream row's remove/re-append.
     const userMessage = { key: `user-${Date.now()}`, role: 'user', content: text };
     const updatedMessages = [...planMessages, userMessage];
-    setPlanMessages(updatedMessages);
+    setPlanMessagesShared((prev) => [...prev, userMessage], sendPlanId);
     markSignificant();
 
     // Warm the content-store worker (off the main thread) before tools run.
@@ -867,10 +961,10 @@ const SpaceChat = ({ spaceId, user, isOpen, onClose, onCreateObject, onDiagramGe
     streamingMsgKeyRef.current = `llm-stream-${Date.now()}`;
     const currentStreamKey = streamingMsgKeyRef.current;
 
-    setPlanMessages((prev) => [
+    setPlanMessagesShared((prev) => [
       ...prev.filter(m => m.key !== currentStreamKey),
       { key: currentStreamKey, role: 'assistant', content: 'Starting…', streaming: true },
-    ]);
+    ], sendPlanId);
 
     const abortController = new AbortController();
     abortControllerRef.current = abortController;
@@ -885,13 +979,23 @@ const SpaceChat = ({ spaceId, user, isOpen, onClose, onCreateObject, onDiagramGe
       } : null;
 
       // Plan tools target the plan bound to this chat window (its + button),
-      // falling back to the primary plan when the window has no binding.
+      // falling back to the primary plan when the window has no binding. The
+      // provider/model ride along so assignment records and file-change
+      // events name the LLM behind the action.
       const planStoreState = usePlanStore.getState();
       const planContext = {
         spaceId,
         windowId,
         planId: planStoreState.getBoundPlanId(windowId),
+        providerId: windowLlm.providerId || null,
+        model: windowLlm.selectedModel || null,
       };
+      if (sendPlanId) {
+        planStoreState.logPlanActivity(sendPlanId, 'prompt', text.slice(0, 80), {
+          providerId: planContext.providerId || '',
+          model: planContext.model || '',
+        });
+      }
 
       const planResponse = await sendWithRetrieval({
         messages: zenMessages,
@@ -938,7 +1042,7 @@ const SpaceChat = ({ spaceId, user, isOpen, onClose, onCreateObject, onDiagramGe
       const preservedPlanText = (finalText && finalText.trim())
         ? finalText
         : (streamingRef.current || '');
-      setPlanMessages((prev) => {
+      setPlanMessagesShared((prev) => {
         const withoutStream = prev.filter(m => m.key !== currentStreamKey);
         if (!preservedPlanText.trim()) return withoutStream;
         return [...withoutStream, {
@@ -948,7 +1052,7 @@ const SpaceChat = ({ spaceId, user, isOpen, onClose, onCreateObject, onDiagramGe
           streaming: false,
           diagramCreated: false,
         }];
-      });
+      }, sendPlanId);
 
       if (blocks.length > 0) {
         let enrichedBlocks = blocks;
@@ -967,13 +1071,13 @@ const SpaceChat = ({ spaceId, user, isOpen, onClose, onCreateObject, onDiagramGe
         }
         const rendered = await renderMerfolkToScene(enrichedBlocks, spaceId, user);
         if (rendered?.success) {
-          setPlanMessages((prev) =>
+          setPlanMessagesShared((prev) =>
             prev.map(m =>
               m.key === currentStreamKey
                 ? { ...m, diagramCreated: true }
                 : m
             )
-          );
+          , sendPlanId);
           const enrichedMarkdown = enrichedBlocks
             .map((block) => '```merfolk\n' + block + '\n```')
             .join('\n\n');
@@ -1031,13 +1135,13 @@ const SpaceChat = ({ spaceId, user, isOpen, onClose, onCreateObject, onDiagramGe
       if (/401|auth|invalid api key/i.test(msg)) {
         setAuthError(msg);
       }
-      setPlanMessages((prev) => prev.filter(m => m.key !== currentStreamKey));
+      setPlanMessagesShared((prev) => prev.filter(m => m.key !== currentStreamKey), sendPlanId);
     } finally {
       setStreaming(false);
       streamingRef.current = '';
       abortControllerRef.current = null;
     }
-  }, [input, streaming, planMessages, spaceId, user, windowId, windowLlm, selectedRepo, selectedBranch, onDiagramGenerated, markSignificant, handleClarify, updateStreamBubble]);
+  }, [input, streaming, planMessages, spaceId, user, windowId, windowLlm, selectedRepo, selectedBranch, onDiagramGenerated, markSignificant, handleClarify, updateStreamBubble, setPlanMessagesShared]);
 
   const sendCodeText = useCallback(async (rawText, options = {}) => {
     const text = String(rawText || '').trim();
@@ -1249,10 +1353,13 @@ const SpaceChat = ({ spaceId, user, isOpen, onClose, onCreateObject, onDiagramGe
       } : null;
 
       // Plan tools target the plan bound to this chat window (its + button).
+      // The provider/model ride along for assignment + file-change records.
       const planContext = {
         spaceId,
         windowId,
         planId: usePlanStore.getState().getBoundPlanId(windowId),
+        providerId: windowLlm.providerId || null,
+        model: windowLlm.selectedModel || null,
       };
 
       console.log('[CodeSend] Sending to LLM...');
@@ -2201,12 +2308,38 @@ const SpaceChat = ({ spaceId, user, isOpen, onClose, onCreateObject, onDiagramGe
       <div className="space-chat-header" onMouseDown={handleDragStart}>
         {canSwitchModes ? (
           <div className="space-chat-mode-toggle">
-            <button
-              className={`space-chat-mode-btn ${chatMode === 'plan' ? 'active' : ''}`}
-              onClick={() => handleModeSwitch('plan')}
-            >
-              Plan
-            </button>
+            <div className="space-chat-plan-mode-wrap">
+              <button
+                className={`space-chat-mode-btn ${chatMode === 'plan' ? 'active' : ''}`}
+                onClick={() => handleModeSwitch('plan')}
+              >
+                Plan
+              </button>
+              {chatMode === 'plan' && (
+                <button
+                  type="button"
+                  className={`space-chat-plan-caret${planMenuOpen ? ' open' : ''}`}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setPlanMenuOpen((v) => !v);
+                  }}
+                  title="Choose which plan this chat works on"
+                  aria-label="Assign a plan to this chat"
+                  aria-expanded={planMenuOpen}
+                >
+                  {'\u25be'}
+                </button>
+              )}
+              {planMenuOpen && (
+                <PlanAssignMenu
+                  windowId={windowId}
+                  boundPlanId={boundPlanId}
+                  plans={planOptions}
+                  llmIdentity={{ providerId: windowLlm.providerId || '', model: windowLlm.selectedModel || '' }}
+                  onClose={() => setPlanMenuOpen(false)}
+                />
+              )}
+            </div>
             {chatMode === 'plan' && onCreatePlan && (
               <button
                 className="space-chat-mode-add"

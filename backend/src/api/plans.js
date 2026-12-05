@@ -45,21 +45,48 @@ router.get('/', async (req, res) => {
         `SELECT * FROM plans WHERE space_id = $1 ORDER BY created_at ASC`,
         [spaceId]
       );
-      const tasksResult = await pool.query(
-        `SELECT * FROM plan_tasks WHERE space_id = $1
-         ORDER BY sort_order ASC, created_at ASC`,
-        [spaceId]
-      );
-      const tasksByPlan = new Map();
-      for (const task of tasksResult.rows) {
-        if (!tasksByPlan.has(task.plan_id)) tasksByPlan.set(task.plan_id, []);
-        tasksByPlan.get(task.plan_id).push(task);
-      }
-      const plans = plansResult.rows.map((plan) => ({
-        ...plan,
-        tasks: tasksByPlan.get(plan.id) || [],
-      }));
-      return res.json({ plans });
+    const tasksResult = await pool.query(
+      `SELECT * FROM plan_tasks WHERE space_id = $1
+       ORDER BY sort_order ASC, created_at ASC`,
+      [spaceId]
+    );
+    const tasksByPlan = new Map();
+    for (const task of tasksResult.rows) {
+      if (!tasksByPlan.has(task.plan_id)) tasksByPlan.set(task.plan_id, []);
+      tasksByPlan.get(task.plan_id).push(task);
+    }
+
+    // LLM assignments + recent activity per plan, so every client can see
+    // which LLMs are working each plan and what they last did.
+    const assignmentsResult = await pool.query(
+      `SELECT * FROM plan_assignments WHERE space_id = $1 ORDER BY assigned_at ASC`,
+      [spaceId]
+    );
+    const assignmentsByPlan = new Map();
+    for (const assignment of assignmentsResult.rows) {
+      if (!assignmentsByPlan.has(assignment.plan_id)) assignmentsByPlan.set(assignment.plan_id, []);
+      assignmentsByPlan.get(assignment.plan_id).push(assignment);
+    }
+    const activityResult = await pool.query(
+      `SELECT * FROM (
+         SELECT *, ROW_NUMBER() OVER (PARTITION BY plan_id ORDER BY created_at DESC) AS rn
+         FROM plan_activity WHERE space_id = $1
+       ) ranked WHERE rn <= 50 ORDER BY plan_id, created_at DESC`,
+      [spaceId]
+    );
+    const activityByPlan = new Map();
+    for (const entry of activityResult.rows) {
+      if (!activityByPlan.has(entry.plan_id)) activityByPlan.set(entry.plan_id, []);
+      activityByPlan.get(entry.plan_id).push(entry);
+    }
+
+    const plans = plansResult.rows.map((plan) => ({
+      ...plan,
+      tasks: tasksByPlan.get(plan.id) || [],
+      assignments: assignmentsByPlan.get(plan.id) || [],
+      activity: activityByPlan.get(plan.id) || [],
+    }));
+    return res.json({ plans });
     }
 
     // Get or create the active plan for this space
@@ -493,6 +520,114 @@ planItemRouter.post('/tasks/:taskId/release', async (req, res) => {
   } catch (err) {
     console.error('Release plan task error:', err);
     res.status(500).json({ error: 'Failed to release task' });
+  }
+});
+
+// DELETE /api/plans/:planId — delete a plan (tasks, assignments and activity
+// cascade via FK). Linked workflow tickets are nullled by the FK on plan
+// tasks; the deleting client rejects them before calling this route.
+planItemRouter.delete('/', async (req, res) => {
+  const plan = req.plan;
+  try {
+    const result = await pool.query(
+      `DELETE FROM plans WHERE id = $1 AND space_id = $2 RETURNING id`,
+      [plan.id, plan.space_id]
+    );
+    if (result.rows.length === 0) return res.status(404).json({ error: 'Plan not found' });
+    res.json({ deleted: true, planId: plan.id });
+  } catch (err) {
+    console.error('Delete plan error:', err);
+    res.status(500).json({ error: 'Failed to delete plan' });
+  }
+});
+
+// POST /api/plans/:planId/assignments — upsert an LLM assignment (the chat
+// window's user + provider + model bound to this plan). Re-binding refreshes
+// last_active_at so the chip list shows who is currently working the plan.
+planItemRouter.post('/assignments', async (req, res) => {
+  const { userId, userName, providerId, model } = req.body || {};
+  const plan = req.plan;
+  try {
+    const result = await pool.query(
+      `INSERT INTO plan_assignments (plan_id, space_id, user_id, user_name, provider_id, model)
+       VALUES ($1, $2, $3, $4, $5, $6)
+       ON CONFLICT (plan_id, user_id, provider_id, model)
+       DO UPDATE SET user_name = EXCLUDED.user_name,
+                     assigned_at = NOW(),
+                     last_active_at = NOW()
+       RETURNING *`,
+      [plan.id, plan.space_id, userId || 'anonymous', userName || 'Anonymous', providerId || '', model || '']
+    );
+    res.status(201).json(result.rows[0]);
+  } catch (err) {
+    console.error('Upsert plan assignment error:', err);
+    res.status(500).json({ error: 'Failed to record plan assignment' });
+  }
+});
+
+// DELETE /api/plans/:planId/assignments — remove an LLM assignment (a window
+// re-bound to another plan, or the binding was cleared).
+planItemRouter.delete('/assignments', async (req, res) => {
+  const { userId, providerId, model } = req.body || {};
+  const plan = req.plan;
+  try {
+    const result = await pool.query(
+      `DELETE FROM plan_assignments
+       WHERE plan_id = $1 AND user_id = $2 AND provider_id = $3 AND model = $4
+       RETURNING id`,
+      [plan.id, userId || 'anonymous', providerId || '', model || '']
+    );
+    res.json({ deleted: result.rows.length > 0, planId: plan.id });
+  } catch (err) {
+    console.error('Delete plan assignment error:', err);
+    res.status(500).json({ error: 'Failed to remove plan assignment' });
+  }
+});
+
+// POST /api/plans/:planId/activity — append to the plan's activity feed.
+// Capped server-side: each plan keeps its most recent 200 entries.
+planItemRouter.post('/activity', async (req, res) => {
+  const { userId, userName, providerId, model, kind, detail } = req.body || {};
+  if (!kind) return res.status(400).json({ error: 'kind is required' });
+  const plan = req.plan;
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    const result = await client.query(
+      `INSERT INTO plan_activity (plan_id, space_id, user_id, user_name, provider_id, model, kind, detail)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING *`,
+      [plan.id, plan.space_id, userId || '', userName || '', providerId || '', model || '', kind, detail || null]
+    );
+    await client.query(
+      `DELETE FROM plan_activity
+       WHERE plan_id = $1 AND id NOT IN (
+         SELECT id FROM plan_activity WHERE plan_id = $1 ORDER BY created_at DESC LIMIT 200
+       )`,
+      [plan.id]
+    );
+    await client.query('COMMIT');
+    res.status(201).json(result.rows[0]);
+  } catch (err) {
+    await client.query('ROLLBACK');
+    console.error('Add plan activity error:', err);
+    res.status(500).json({ error: 'Failed to record plan activity' });
+  } finally {
+    client.release();
+  }
+});
+
+// GET /api/plans/:planId/activity — the plan's most recent activity entries.
+planItemRouter.get('/activity', async (req, res) => {
+  const plan = req.plan;
+  try {
+    const result = await pool.query(
+      `SELECT * FROM plan_activity WHERE plan_id = $1 ORDER BY created_at DESC LIMIT 50`,
+      [plan.id]
+    );
+    res.json({ activity: result.rows });
+  } catch (err) {
+    console.error('Get plan activity error:', err);
+    res.status(500).json({ error: 'Failed to get plan activity' });
   }
 });
 

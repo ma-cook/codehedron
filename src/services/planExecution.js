@@ -89,8 +89,8 @@ export function buildPlanRunPrompt(plan, task, remainingTasks = []) {
   return lines.join('\n');
 }
 
-export function buildOrchestratedPlanRunPrompt(plan, task) {
-  return [
+export function buildOrchestratedPlanRunPrompt(plan, task, sharedContextNote = null) {
+  const lines = [
     `Execute the next task in the existing plan "${plan.title}".`,
     '',
     `Current task: ${task.text}`,
@@ -103,7 +103,15 @@ export function buildOrchestratedPlanRunPrompt(plan, task) {
     '- Do not create a branch, commit, push, or open a pull request. The runner handles delivery.',
     '- Do not output SEARCH/REPLACE markers in the final file content.',
     '- Do not end the run until every file of the task is written and a final summary is given.',
-  ].join('\n');
+  ];
+  if (sharedContextNote) {
+    lines.push(
+      '',
+      'Other workers on this plan (avoid duplicating their work; their file changes may not be in your cached reads):',
+      sharedContextNote
+    );
+  }
+  return lines.join('\n');
 }
 
 /**
