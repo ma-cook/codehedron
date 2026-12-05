@@ -1,5 +1,8 @@
 import { onSocket, emitSocket } from '../api-client';
 import useAuthStore from '../stores/authStore';
+import { safeSetItem } from '../utils/safeLocalStorage';
+import { getContentStore } from './context/contentStore';
+import { summarizeChangeRegions } from './context/diffUtils';
 import {
   addPlanActivityApi,
   emitPlanActivity,
@@ -46,28 +49,74 @@ export function clearFileChanges() {
   changesByPath.clear();
 }
 
-// Space-scoped socket subscription (single global listener; the last space
+// Paths with local (this browser, not yet superseded by a merge) edits — the
+// F1 re-anchor skips these so a concurrent run never reverts another
+// window's in-flight uncommitted work to GitHub HEAD.
+export function getLocallyEditedPaths() {
+  const paths = new Set();
+  for (const [path, change] of changesByPath) {
+    if (change.source === 'local') paths.add(path);
+  }
+  return paths;
+}
+
+// Space-scoped socket subscriptions (single global listener; the last space
 // that initialized wins, matching how the rest of the app tracks spaces).
-let _unsub = null;
+let _unsubs = [];
 let _spaceId = null;
 
+// Mark a content-store entry suspect so the next read_file re-fetches it from
+// GitHub instead of serving a pre-merge copy. In-memory only: a reload resets
+// the session stamp and revalidates everything anyway.
+function invalidateContentStoreEntry(filePath) {
+  try {
+    const store = getContentStore();
+    for (const id of [`repo:${filePath}`, `github:${filePath}`]) {
+      const entry = store.getEntry(id);
+      if (entry) entry.lastUpdated = 0;
+    }
+  } catch { /* non-fatal */ }
+}
+
 export function initFileChangeSync(spaceId) {
-  if (_spaceId === spaceId && _unsub) return;
-  _unsub?.();
+  if (_spaceId === spaceId && _unsubs.length > 0) return;
+  _unsubs.forEach((fn) => fn?.());
+  _unsubs = [];
   _spaceId = spaceId || null;
   clearFileChanges();
   if (!spaceId) return;
-  _unsub = onSocket('file:changed', (data) => {
+  _unsubs.push(onSocket('file:changed', (data) => {
     if (data?.spaceId !== spaceId || !data?.filePath) return;
     recordChange(data.filePath, {
       at: data.at || Date.now(),
       by: data.userName || 'another LLM',
       planTitle: null,
+      regions: Array.isArray(data.regions) ? data.regions : null,
       source: 'socket',
       originWindowId: data.originWindowId ?? null,
       originSpaceId: spaceId,
     });
-  });
+  }));
+  // Another browser merged a PR: record change entries (with regions parsed
+  // from the PR patch) and invalidate the local copies so the next read is
+  // fresh from GitHub. This is the live cross-user merge propagation path.
+  _unsubs.push(onSocket('repo:files-changed', (data) => {
+    if (data?.spaceId !== spaceId || !Array.isArray(data.files)) return;
+    for (const file of data.files) {
+      if (!file?.path) continue;
+      recordChange(file.path, {
+        at: Date.now(),
+        by: 'a merged pull request',
+        planTitle: null,
+        regions: Array.isArray(file.regions) ? file.regions : null,
+        source: 'merge',
+        originWindowId: null,
+        originSpaceId: spaceId,
+      });
+      invalidateContentStoreEntry(file.path);
+    }
+    if (data.sha) safeSetItem(`diagramCommitSha_${spaceId}`, data.sha);
+  }));
 }
 
 /**
@@ -75,6 +124,9 @@ export function initFileChangeSync(spaceId) {
  * - local map entry (same-browser freshness for other windows)
  * - `file:changed` socket broadcast (other browsers)
  * - plan activity row when a plan is bound (cross-user feed)
+ * `before`/`after` (the pre- and post-edit content, when the caller has them)
+ * produce compact changed-regions so receiving harnesses can re-read a small
+ * window instead of the whole file.
  */
 export function notifyFileEdited({
   spaceId,
@@ -84,16 +136,23 @@ export function notifyFileEdited({
   windowId,
   providerId,
   model,
+  before,
+  after,
 }) {
   if (!filePath) return;
   const user = useAuthStore.getState().getUser();
   const userName = user?.name || user?.email || 'Anonymous';
   const at = Date.now();
+  let regions = null;
+  try {
+    regions = summarizeChangeRegions(before, after);
+  } catch { /* non-fatal */ }
 
   recordChange(filePath, {
     at,
     by: userName,
     planTitle: planTitle || null,
+    regions,
     source: 'local',
     originWindowId: windowId ?? null,
     originSpaceId: spaceId || null,
@@ -109,6 +168,7 @@ export function notifyFileEdited({
       model: model || null,
       at,
       originWindowId: windowId ?? null,
+      regions,
     });
   }
 

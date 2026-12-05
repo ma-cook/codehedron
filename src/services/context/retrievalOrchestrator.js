@@ -1,7 +1,7 @@
 import { sendToZen, getProviderRateLimitState } from '../zenService';
 import { stripRetrievalMarkers } from './retrievalProtocol';
 import { executeTool, resetEditTracker, refreshRepoWorkingCopies, getAppliedEditRecords, repoFileContentFor } from './toolExecutor';
-import { fetchFileContent } from '../githubRepoService';
+import { fetchFileContent, fetchLatestCommitSha } from '../githubRepoService';
 import { computeTools } from './toolProvider';
 import { initializeDefaultSkills, REGISTRY } from './skillManager';
 import { getContentStore } from './contentStore';
@@ -12,7 +12,8 @@ import { RagPipeline } from './ragPipeline';
 import { buildSearchReplaceBlock } from './diffUtils';
 import { joinChunks } from './chunkIndex';
 import { recordFileRead } from './toolState';
-import { getFileChange } from '../fileChangeService';
+import { getFileChange, getLocallyEditedPaths } from '../fileChangeService';
+import { safeSetItem } from '../../utils/safeLocalStorage';
 import useLlmEditActivityStore from '../../stores/llmEditActivityStore';
 import useCodeStore from '../../stores/codeStore';
 
@@ -121,7 +122,7 @@ const FORCE_GENERATION_AFTER_ROUND = 32;
 // it to EDIT mode (stripping search tools). Research that keeps finding "new"
 // reads must not reset the transition clock forever.
 const MAX_EXPLORATION_GRACE_ROUNDS = 4;
-const MAX_SUBAGENT_SPAWNS_PER_TASK = 1;
+const MAX_SUBAGENT_SPAWNS_PER_TASK = 3;
 const SUB_MAX_ROUNDS = 8;
 // Per-spawn LLM request budget: a sub-agent can otherwise fire up to
 // SUB_MAX_ROUNDS sequential LLM calls inside ONE main round, blowing through
@@ -130,6 +131,23 @@ const SUB_MAX_ROUNDS = 8;
 const SUB_MAX_LLM_CALLS = 3;
 const SUB_MAX_CHARS = 60000;
 const SUB_MAX_TOOL_CONTENT = 12000;
+// Cap on the sub-agent text injected back into the parent conversation: keep
+// the opening answer + final summary, drop middle narration.
+const SUB_MAX_RESULT_CHARS = 6000;
+
+// Read-only tools: safe to execute concurrently within a round (no file or
+// shared-harness mutation — sub-agents, reads, searches, graph/LSP queries).
+// Everything else — edit, write, set_mode, ask_user, plan/skill tools, and
+// unknown names — runs in the serial lane, preserving the one-at-a-time
+// discipline that fixed parallel-edit corruption.
+const READ_ONLY_TOOL_NAMES = new Set([
+  'task', 'read_file', 'quick_look', 'file_outline', 'list_files', 'search_code',
+  'get_node_info', 'get_dependencies', 'find_path', 'search_nodes',
+  'get_lsp_definition', 'get_lsp_references', 'get_lsp_type_info',
+  'get_lsp_call_graph', 'get_lsp_overview',
+  'get_community_info', 'get_community_nodes', 'search_communities',
+  'get_plan', 'list_skills',
+]);
 const STUCK_EXPLORING_THRESHOLD = 10;
 // Reasoning-only rounds: some models (measured on GLM 5.3-flash via NVIDIA)
 // spend their WHOLE token budget on internal reasoning and end the turn with
@@ -929,6 +947,23 @@ export async function sendWithRetrieval({
     const who = external.change.planTitle
       ? `the LLM working plan "${external.change.planTitle}"`
       : 'another session';
+    const regions = Array.isArray(external.change.regions)
+      ? external.change.regions
+      : null;
+    let detail = '';
+    if (regions && regions.length > 0) {
+      const first = regions[0];
+      const rest = regions.slice(1)
+        .map((r) => `lines ${r.lineStart}-${r.lineEnd} (+${r.added}/-${r.removed})`);
+      const parts = [`lines ${first.lineStart}-${first.lineEnd} (+${first.added}/-${first.removed})`, ...rest];
+      detail = ` Changed regions: ${parts.join('; ')}${first.newFile ? ' (new file)' : ''}.`;
+      if (first.preview) {
+        detail += `\nNew content at that region:\n${first.preview}`;
+      }
+      const offset = Math.max(1, first.lineStart - 5);
+      const limit = Math.min(80, (first.lineEnd - first.lineStart) + 50);
+      return `[Harness: ${external.path} was modified by ${who} after you last saw it.${detail}\nRe-read just the changed region with read_file("${external.path}", offset=${offset}, limit=${limit}) — the rest of your in-context copy is still valid.]`;
+    }
     return `[Harness: ${external.path} was modified by ${who} after you last saw it. Your in-context copy may be stale — re-read ${external.path} with read_file before relying on it or applying further edits.]`;
   };
 
@@ -1012,23 +1047,48 @@ export async function sendWithRetrieval({
   // F1: re-anchor the working copy to GitHub HEAD before the run starts. The
   // content store persists in IndexedDB across sessions, so without a refresh
   // the model can end up editing a stale or previously-corrupted copy (bad
-  // fuzzy edits from older harness versions survive a reload). Refreshing every
-  // repo entry makes read/edit/write and the final synthetic diffs reflect the
-  // true GitHub baseline. Failures keep existing entries and are non-fatal.
+  // fuzzy edits from older harness versions survive a reload). SHA-gated: when
+  // the per-space pinned commit still matches HEAD, the corpus is already
+  // anchored and the full re-fetch is skipped (saves the per-run API burst);
+  // when HEAD moved (e.g. another user's merged PR), re-anchor at the NEW
+  // head so the run starts against the merged state, not the stale pin.
+  // Failures keep existing entries and are non-fatal.
   if (githubContext?.owner && githubContext?.repo) {
     try {
-      const refreshed = await refreshRepoWorkingCopies({ githubContext });
-      for (const [p, c] of refreshed) {
-        originalFileContents.set(p, c);
-        originalFileSource.set(p, { source: 'github', lastUpdated: null });
-      }
-      // Mirror the fresh copies into the codeStore cache. The push/apply pass
-      // reads repoFileContents, and a stale cache (fetched at an older commit)
-      // makes it diff a patch against a different snapshot than the one the
-      // harness edited - valid hunks get rejected with "SEARCH did not match".
-      if (refreshed.size > 0) {
-        const cs = useCodeStore.getState();
-        cs.setRepoFileContents({ ...(cs.repoFileContents || {}), ...Object.fromEntries(refreshed) });
+      let headSha = null;
+      try {
+        headSha = (await fetchLatestCommitSha(githubContext.owner, githubContext.repo)) || null;
+      } catch { headSha = null; }
+      const pinnedSha = githubContext.commitSha || null;
+      if (headSha && pinnedSha && headSha === pinnedSha) {
+        console.log('[ToolRound] F1 skipped: pinned commit matches GitHub HEAD');
+      } else {
+        const anchorContext = headSha
+          ? { ...githubContext, commitSha: headSha }
+          : githubContext;
+        // Never re-anchor files with local uncommitted edits — reverting
+        // another window's in-flight plan work to HEAD mid-run is exactly the
+        // cross-plan interference this skip exists to prevent.
+        const skipPaths = new Set(getLocallyEditedPaths());
+        for (const change of useCodeStore.getState().pendingChanges || []) {
+          if (change?.filePath) skipPaths.add(change.filePath);
+        }
+        const refreshed = await refreshRepoWorkingCopies({ githubContext: anchorContext, skipPaths });
+        for (const [p, c] of refreshed) {
+          originalFileContents.set(p, c);
+          originalFileSource.set(p, { source: 'github', lastUpdated: null });
+        }
+        // Mirror the fresh copies into the codeStore cache. The push/apply pass
+        // reads repoFileContents, and a stale cache (fetched at an older commit)
+        // makes it diff a patch against a different snapshot than the one the
+        // harness edited - valid hunks get rejected with "SEARCH did not match".
+        if (refreshed.size > 0) {
+          const cs = useCodeStore.getState();
+          cs.setRepoFileContents({ ...(cs.repoFileContents || {}), ...Object.fromEntries(refreshed) });
+        }
+        if (headSha && githubContext.spaceId) {
+          safeSetItem(`diagramCommitSha_${githubContext.spaceId}`, headSha);
+        }
       }
     } catch (err) {
       console.warn(`[ToolRound] F1 refresh failed (continuing with stored copies):`, err.message);
@@ -1554,7 +1614,7 @@ export async function sendWithRetrieval({
     const totalTools = toolCalls.length;
     onToolProgress?.({ tool: 'starting', index: 0, total: totalTools, status: 'executing' });
 
-    const runSubAgent = async ({ prompt, tools, systemPrompt, githubContext: ghCtx, fileTree: ft, depth: subDepth }) => {
+    const runSubAgent = async ({ prompt, tools, systemPrompt, githubContext: ghCtx, fileTree: ft, depth: subDepth, onProgress }) => {
       // Fix 2: enforce a hard cap on sub-agent spawns per task.
       if (subAgentSpawnCount.value >= MAX_SUBAGENT_SPAWNS_PER_TASK) {
         console.warn(`[SubAgent] Spawn rejected: cap reached (${MAX_SUBAGENT_SPAWNS_PER_TASK} per task). Returning short refusal.`);
@@ -1573,6 +1633,30 @@ export async function sendWithRetrieval({
         agentName: 'sub-agent',
         inputs: { prompt: prompt.slice(0, 200), depth: subDepth },
       });
+      // B4: research-model routing. The router's 'research' profile describes
+      // a cheap, tools-capable model for sub-agent grunt work (the
+      // main-orchestrates / cheap-reads split). Keys are per-provider, so a
+      // cross-provider route can only ever be a downgrade we cannot
+      // authenticate — restrict routing to the SAME provider: warn when the
+      // parent cannot run tool loops at all, honor an explicit same-provider
+      // sub-agent model override (localStorage llm:subagent:*), and otherwise
+      // keep the parent's config.
+      let subLlmConfig = llmConfig;
+      try {
+        if (!globalRouter.supportsTaskType('research', llmConfig.providerId)) {
+          console.warn(`[SubAgent] Provider "${llmConfig.providerId}" lacks tool support for research loops — sub-agent may fail; keeping parent config`);
+        }
+        const overrideProvider = localStorage.getItem('llm:subagent:providerId');
+        const overrideModel = JSON.parse(localStorage.getItem('llm:subagent:selectedModel') || 'null');
+        if (
+          overrideProvider === llmConfig.providerId
+          && typeof overrideModel === 'string' && overrideModel
+          && overrideModel !== llmConfig.selectedModel
+        ) {
+          subLlmConfig = { ...llmConfig, selectedModel: overrideModel };
+          console.log(`[SubAgent] Routed to same-provider override model "${overrideModel}"`);
+        }
+      } catch { /* routing is best-effort */ }
       const subMessages = [
         { role: 'system', content: systemPrompt },
         { role: 'user', content: prompt },
@@ -1584,11 +1668,12 @@ export async function sendWithRetrieval({
       for (let subRound = 0; subRound < Math.min(SUB_MAX_ROUNDS, SUB_MAX_LLM_CALLS); subRound++) {
         let raw;
         try {
-          raw = await sendToZen({ messages: subMessages, tools, signal, llmConfig });
+          raw = await sendToZen({ messages: subMessages, tools, signal, llmConfig: subLlmConfig });
         } catch (e) {
           console.warn(`[SubAgent] Round ${subRound + 1} sendToZen failed:`, e.message);
           break;
         }
+        onProgress?.(`round ${subRound + 1}/${Math.min(SUB_MAX_ROUNDS, SUB_MAX_LLM_CALLS)}`);
         const res = typeof raw === 'string' ? { text: raw, toolCalls: [] } : raw;
         if (res.text) subText = subText ? subText + '\n\n' + res.text : res.text;
         if (!res.toolCalls || res.toolCalls.length === 0) break;
@@ -1643,20 +1728,37 @@ export async function sendWithRetrieval({
           subText = toolResults.join('\n\n').slice(0, 8000);
         }
       }
+      // Compact before injecting into the parent context: keep the opening
+      // direct answer and the final structured summary (what the sub-agent
+      // prompt asks for), drop the middle process narration. A raw transcript
+      // at the tool-result cap (30k) crowds out real file reads in the
+      // parent's context budget.
+      if (subText.length > SUB_MAX_RESULT_CHARS) {
+        const originalLength = subText.length;
+        const firstBreak = subText.indexOf('\n\n');
+        const head = firstBreak === -1 ? '' : subText.slice(0, Math.min(firstBreak, 1200));
+        const tail = subText.slice(-1 * Math.max(SUB_MAX_RESULT_CHARS - head.length - 200, 800));
+        subText = `${head}\n\n[…middle of the sub-agent transcript omitted…]\n\n${tail}`;
+        console.log(`[SubAgent] Compacted output from ${originalLength} to ~${subText.length} chars`);
+      }
       globalMonitor.endInvocation({ output: subText });
       return subText;
     };
 
-      // F1: execute tool calls SEQUENTIALLY. Parallel (Promise.all) execution
-      // was corrupting edits: two `edit` calls to the same file in one round
-      // both read the same pre-edit content and both persisted — the last
-      // finisher won, silently dropping one change (which the model then
-      // "re-fixed" in a loop). Sequential execution serializes per file, so
-      // each edit sees the previous one's result and a same-round read after an
-      // edit serves the fresh content with current line numbers.
-      const toolResults = [];
-      for (let idx = 0; idx < toolCalls.length; idx++) {
-        const tc = toolCalls[idx];
+      // F1: read-only tool calls execute CONCURRENTLY (several read/search/
+      // graph/sub-agent calls in one round no longer serialize into long
+      // round latency — sub-agent research especially ran minutes inside a
+      // single round). MUTATING tools (edit, write, set_mode, ask_user, plan
+      // and skill tools) stay strictly SEQUENTIAL and run after the parallel
+      // batch: parallel execution of edits was corrupting files (two `edit`
+      // calls in one round both read the same pre-edit content and both
+      // persisted — the last finisher won, silently dropping one change), so
+      // each mutating tool sees the previous one's result, and a same-round
+      // read after an edit serves the fresh content with current line numbers.
+      // Unknown tool names default to the serial lane. Results are written by
+      // original index so the assembled order matches the model's tool_calls.
+      const toolResults = new Array(toolCalls.length);
+      const executeToolCall = async (tc, idx) => {
         const toolStart = performance.now();
         // Execution-time gate: never execute a tool that wasn't sent to the
         // model this round. The model sometimes keeps calling tools that were
@@ -1675,7 +1777,7 @@ export async function sendWithRetrieval({
           const stageHint = taskTypeFilter && currentMode !== 'edit'
             ? ' This round runs a reduced task-stage tool set. Call set_mode("research") to load the full tool set.'
             : '';
-          toolResults.push({
+          toolResults[idx] = ({
             tc,
             result: {
               success: false,
@@ -1684,7 +1786,7 @@ export async function sendWithRetrieval({
             },
             error: null,
           });
-          continue;
+          return;
         }
         if (tc.name === 'set_mode') {
           const targetMode = tc.arguments?.mode === 'edit' ? 'edit' : 'research';
@@ -1696,7 +1798,7 @@ export async function sendWithRetrieval({
           if (targetMode === 'research' && forcedEditMode && !producedEdit && !autoFlippedToEdit) {
             console.warn(`[ToolRound] P3: refused set_mode("research") at round ${rounds + 1} — forced EDIT mode, 0 edits yet`);
             onToolProgress?.({ tool: 'set_mode', index: idx + 1, total: totalTools, status: 'done' });
-            toolResults.push({
+            toolResults[idx] = ({
               tc,
               result: {
                 success: false,
@@ -1704,7 +1806,7 @@ export async function sendWithRetrieval({
               },
               error: null,
             });
-            continue;
+            return;
           }
           currentMode = targetMode;
           autoFlippedToEdit = false;
@@ -1714,7 +1816,7 @@ export async function sendWithRetrieval({
           console.warn(`[ToolRound] set_mode(${targetMode}) at round ${rounds + 1}`);
           onToolProgress?.({ tool: 'set_mode', index: idx + 1, total: totalTools, status: 'done' });
           const editToolList = 'edit, write, read_file, LSP verification (get_lsp_references/get_lsp_type_info/get_lsp_call_graph), set_mode';
-          toolResults.push({
+          toolResults[idx] = ({
             tc,
             result: {
               success: true,
@@ -1722,7 +1824,7 @@ export async function sendWithRetrieval({
             },
             error: null,
           });
-          continue;
+          return;
         }
         if (tc.name === 'ask_user') {
           // Clarification is a harness pause: hand the question to the caller's
@@ -1745,29 +1847,29 @@ export async function sendWithRetrieval({
           if (!question) {
             console.warn(`[ToolRound] ask_user with no question — returning refusal`);
             onToolProgress?.({ tool: 'ask_user', index: idx + 1, total: totalTools, status: 'done' });
-            toolResults.push({
+            toolResults[idx] = ({
               tc,
               result: { success: false, content: 'ask_user requires a non-empty "question" parameter. Either ask one clear question, or proceed with your best assumption and state it.' },
               error: null,
             });
-            continue;
-          }
+          return;
+        }
 
-          if (typeof onClarify !== 'function' || clarifyCount >= MAX_CLARIFICATIONS) {
+        if (typeof onClarify !== 'function' || clarifyCount >= MAX_CLARIFICATIONS) {
             const why = typeof onClarify !== 'function'
               ? 'the user cannot be reached in this context'
               : `the clarification limit (${MAX_CLARIFICATIONS}) for this task has been reached`;
             console.warn(`[ToolRound] ask_user unavailable — ${why}`);
             onToolProgress?.({ tool: 'ask_user', index: idx + 1, total: totalTools, status: 'done' });
-            toolResults.push({
+            toolResults[idx] = ({
               tc,
               result: { success: true, content: `[You cannot ask the user right now (${why}). Decide using your best judgment, state the assumption explicitly in your response, and continue the task.]` },
               error: null,
             });
-            continue;
-          }
+          return;
+        }
 
-          clarifyCount++;
+        clarifyCount++;
           console.warn(`[ToolRound] ask_user (${clarifyCount}/${MAX_CLARIFICATIONS}) at round ${rounds + 1}: "${question.slice(0, 120)}"`);
           onToolProgress?.({ tool: 'ask_user', index: idx + 1, total: totalTools, status: 'executing' });
           let answer = '';
@@ -1781,12 +1883,12 @@ export async function sendWithRetrieval({
           const answerText = answer == null || String(answer).trim() === ''
             ? '(the user gave no answer — proceed with your best assumption and state it clearly)'
             : String(answer).trim();
-          toolResults.push({
+          toolResults[idx] = ({
             tc,
             result: { success: true, content: `[User answered: ${answerText}]` },
             error: null,
           });
-          continue;
+          return;
         }
         if (tc.name === 'read_file' && tc.arguments?.path) {
           const key = readKey(tc);
@@ -1829,25 +1931,34 @@ export async function sendWithRetrieval({
             }
           }
           if (fullCached) {
-            const lines = fullCached.split('\n');
-            if (off <= lines.length) {
-              const endLine = Math.min(off + lim - 1, lines.length);
-              const sliced = lines.slice(off - 1, off - 1 + lim).map((l, i) => `${off + i}: ${l}`).join('\n');
-              // The edit tool's availability used to depend on filesReadCount(),
-              // but reads served from this cache bypassed executeTool (where the
-              // counter is incremented), leaving edit permanently unavailable in
-              // any session with a hydrated content store. Count cache hits too
-              // so the counter always reflects real reads.
-              recordFileRead();
-              console.log(`[ToolRound] Serving ${filePath} lines ${off}-${endLine} from cache (${fullCached.length} chars total)`);
-              onToolProgress?.({ tool: tc.name, index: idx + 1, total: totalTools, status: 'done' });
-              globalMonitor.recordTool({ toolName: tc.name, args: tc.arguments, result: '[cache-hit]', duration: 0 });
-              toolResults.push({
-                tc,
-                result: { success: true, content: `[Read ${filePath}: lines ${off}-${endLine} of ${lines.length}]\n${sliced}` },
-                error: null,
-              });
-              continue;
+            // Freshness: never serve the run cache when the file changed
+            // externally since this run last saw it — fall through to
+            // executeTool for a real read (which re-fetches, re-stamps, and
+            // triggers the region-level stale note at the execution block).
+            // Serving the stale cached copy silently here is exactly the
+            // confusion the guard exists to prevent.
+            const external = externalChangeFor('read_file', tc.arguments);
+            if (!external) {
+              const lines = fullCached.split('\n');
+              if (off <= lines.length) {
+                const endLine = Math.min(off + lim - 1, lines.length);
+                const sliced = lines.slice(off - 1, off - 1 + lim).map((l, i) => `${off + i}: ${l}`).join('\n');
+                // The edit tool's availability used to depend on filesReadCount(),
+                // but reads served from this cache bypassed executeTool (where the
+                // counter is incremented), leaving edit permanently unavailable in
+                // any session with a hydrated content store. Count cache hits too
+                // so the counter always reflects real reads.
+                recordFileRead();
+                console.log(`[ToolRound] Serving ${filePath} lines ${off}-${endLine} from cache (${fullCached.length} chars total)`);
+                onToolProgress?.({ tool: tc.name, index: idx + 1, total: totalTools, status: 'done' });
+                globalMonitor.recordTool({ toolName: tc.name, args: tc.arguments, result: '[cache-hit]', duration: 0 });
+                toolResults[idx] = ({
+                  tc,
+                  result: { success: true, content: `[Read ${filePath}: lines ${off}-${endLine} of ${lines.length}]\n${sliced}` },
+                  error: null,
+                });
+                return;
+              }
             }
           }
 
@@ -1894,8 +2005,8 @@ export async function sendWithRetrieval({
               const refusal = `edit refused: your oldString does not appear in anything you have read for ${editPath} — you are reconstructing the file from memory (large files do not fully fit in context). Read the exact region first: read_file("${editPath}", offset=<line>, limit=<50-200>), then copy its output verbatim as oldString. Never re-emit the whole file.`;
               console.warn(`[ToolRound] Layer 1: refused edit to ${editPath} (oldString not in visible reads, ${cleanedOld.length} chars)`);
               onToolProgress?.({ tool: tc.name, index: idx + 1, total: totalTools, status: 'done' });
-              toolResults.push({ tc, result: { success: false, content: refusal }, error: null });
-              continue;
+              toolResults[idx] = ({ tc, result: { success: false, content: refusal }, error: null });
+              return;
             }
           }
         }
@@ -1913,7 +2024,18 @@ export async function sendWithRetrieval({
           staleNote = staleNoteFor(externalChangeFor(tc.name, tc.arguments));
         }
         try {
-          const result = await executeWithRetry(tc, () => executeTool(tc.name, tc.arguments, githubContext, fileTree, { runSubAgent, depth: 0, planContext }));
+          const result = await executeWithRetry(tc, () => executeTool(tc.name, tc.arguments, githubContext, fileTree, {
+            runSubAgent,
+            depth: 0,
+            planContext,
+            onSubAgentProgress: (detail) => onToolProgress?.({
+              tool: tc.name,
+              index: idx + 1,
+              total: totalTools,
+              status: 'executing',
+              detail,
+            }),
+          }));
           if (tc.name === 'read_file' && result._fullContent) {
             const fp = normalizePath(tc.arguments?.path);
             // Overwrite the cache unconditionally (when not edited): read_file is
@@ -1952,7 +2074,7 @@ export async function sendWithRetrieval({
             error: result.success ? null : new Error(result.content?.slice(0, 100)),
           });
           onToolProgress?.({ tool: tc.name, index: idx + 1, total: totalTools, status: 'done', filePath: _progressFilePath });
-          toolResults.push({
+          toolResults[idx] = ({
             tc,
             result: {
               success: result.success,
@@ -1971,7 +2093,7 @@ export async function sendWithRetrieval({
           });
           console.warn(`[ToolRound] Tool ${tc.name} failed:`, error.message);
           onToolProgress?.({ tool: tc.name, index: idx + 1, total: totalTools, status: 'error' });
-          toolResults.push({
+          toolResults[idx] = ({
             tc,
             result: {
               success: false,
@@ -1980,6 +2102,23 @@ export async function sendWithRetrieval({
             error,
           });
         }
+      };
+
+      // Partition the round's calls: read-only tools run concurrently,
+      // mutating tools run strictly serial after the parallel batch, each
+      // lane preserving the model's original ordering.
+      const readOnlyIdx = [];
+      const serialIdx = [];
+      for (let idx = 0; idx < toolCalls.length; idx++) {
+        if (READ_ONLY_TOOL_NAMES.has(toolCalls[idx].name)) readOnlyIdx.push(idx);
+        else serialIdx.push(idx);
+      }
+      if (readOnlyIdx.length > 1) {
+        console.log(`[ToolRound] Executing ${readOnlyIdx.length} read-only tool calls concurrently (${serialIdx.length} serial)`);
+      }
+      await Promise.all(readOnlyIdx.map((idx) => executeToolCall(toolCalls[idx], idx)));
+      for (const idx of serialIdx) {
+        await executeToolCall(toolCalls[idx], idx);
       }
 
       for (const { tc, result } of toolResults) {

@@ -118,6 +118,52 @@ export function diffToHunks(before, after) {
   return hunks;
 }
 
+// Compact change regions for freshness notices: [{ lineStart, lineEnd, added,
+// removed, preview }] capped at `maxRegions`. Lets a harness tell the model
+// WHICH lines changed so it can re-read a 50-line window instead of the whole
+// file — or skip the re-read entirely when the preview suffices. A missing
+// `before` (new file) yields a single whole-file region.
+export function summarizeChangeRegions(before, after, maxRegions = 3) {
+  const afterLines = String(after ?? '').split('\n');
+  if (before == null || before === '') {
+    if (after == null || after === '') return [];
+    return [{
+      lineStart: 1,
+      lineEnd: afterLines.length,
+      added: afterLines.length,
+      removed: 0,
+      preview: afterLines.slice(0, 3).map((l) => `+ ${l}`).join('\n').slice(0, 200),
+      newFile: true,
+    }];
+  }
+  if (before === after) return [];
+  const beforeText = String(before);
+  const hunks = diffToHunksInner(beforeText, String(after ?? ''));
+  if (hunks.length === 0) return [];
+  const regions = [];
+  for (const hunk of hunks) {
+    if (regions.length >= maxRegions) break;
+    const idx = beforeText.indexOf(hunk.oldString);
+    const lineStart = idx === -1 ? 1 : beforeText.slice(0, idx).split('\n').length;
+    const oldLineCount = hunk.oldString.split('\n').length;
+    const newLineCount = hunk.newString.split('\n').length;
+    const preview = hunk.newString
+      .split('\n')
+      .slice(0, 3)
+      .map((l) => `+ ${l}`)
+      .join('\n')
+      .slice(0, 200);
+    regions.push({
+      lineStart,
+      lineEnd: lineStart + oldLineCount - 1,
+      added: newLineCount,
+      removed: oldLineCount,
+      preview,
+    });
+  }
+  return regions;
+}
+
 function diffToHunksInner(before, after) {
   if (before === after) return [];
   const beforeLines = before.split('\n');

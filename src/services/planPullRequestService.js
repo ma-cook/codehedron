@@ -1,7 +1,10 @@
 import useCodeStore from '../stores/codeStore';
+import { emitSocket } from '../api-client';
 import { safeSetItem } from '../utils/safeLocalStorage';
 import { fetchRepoContext, populateContentStoreWorker } from './zenService';
-import { isGithubAuthenticated } from './githubRepoService';
+import { isGithubAuthenticated, fetchFileContent } from './githubRepoService';
+import { diffToHunks } from './context/diffUtils';
+import { findMatch } from './context/toolExecutor';
 import {
   getRepoInfo,
   getBranchRef,
@@ -12,6 +15,7 @@ import {
   approvePullRequest,
   mergePullRequest,
   getPullRequest,
+  getPullRequestFiles,
   closePullRequest,
 } from './githubIssuesService';
 import {
@@ -43,6 +47,73 @@ export async function getDefaultBranch(owner, repo) {
   const result = await getRepoInfo(TOKEN, owner, repo);
   if (!result.ok) throw new Error(describeError(result, 'Failed to read repository'));
   return result.data.default_branch;
+}
+
+// Parse a GitHub unified-diff patch into capped changed-region hints for
+// freshness notices. One region per hunk; line numbers refer to the pre-merge
+// (old) file, matching what a receiving harness has in context.
+function regionsFromPatch(patch, maxRegions = 3) {
+  if (!patch || typeof patch !== 'string') return null;
+  const regions = [];
+  let lineStart = null;
+  let lineEnd = null;
+  let added = 0;
+  let removed = 0;
+  const flush = () => {
+    if (lineStart == null) return;
+    if (regions.length < maxRegions) {
+      regions.push({ lineStart, lineEnd, added, removed });
+    }
+    lineStart = null;
+    lineEnd = null;
+    added = 0;
+    removed = 0;
+  };
+  for (const line of patch.split('\n')) {
+    const header = /^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@/.exec(line);
+    if (header) {
+      flush();
+      lineStart = Number(header[1]);
+      lineEnd = lineStart - 1;
+      continue;
+    }
+    if (lineStart == null) continue;
+    if (line.startsWith('+')) added += 1;
+    else if (line.startsWith('-')) {
+      removed += 1;
+      lineEnd += 1;
+    }
+  }
+  flush();
+  return regions.length > 0 ? regions : null;
+}
+
+/**
+ * After a merge, tell every other browser in the space which files changed
+ * (with changed-region hints) so their content stores and any RUNNING LLM
+ * harnesses pick up the new state immediately instead of at the next rescan
+ * or space reopen. Fire-and-forget on purpose: a broadcast failure must
+ * never fail the merge.
+ */
+export async function broadcastRepoFilesMerged({ spaceId, owner, repo, ticket, sha }) {
+  const resolvedSpaceId = spaceId || ticket?.spaceId || null;
+  if (!resolvedSpaceId || !ticket?.githubPrNumber || !owner || !repo) return;
+  let files = [];
+  try {
+    const result = await getPullRequestFiles(TOKEN, owner, repo, ticket.githubPrNumber);
+    if (result.ok && Array.isArray(result.data)) {
+      files = result.data
+        .filter((f) => f?.filename)
+        .slice(0, 100)
+        .map((f) => ({
+          path: f.filename,
+          regions: regionsFromPatch(f.patch),
+        }));
+    }
+  } catch { /* non-fatal */ }
+  if (files.length === 0) return;
+  if (sha) safeSetItem(`diagramCommitSha_${resolvedSpaceId}`, sha);
+  emitSocket('repo:files-changed', { spaceId: resolvedSpaceId, sha: sha || null, files });
 }
 
 /**
@@ -200,11 +271,10 @@ export async function approveAndMergePlanPullRequest({ owner, repo, ticket }) {
     };
   }
 
-  const updated = await markTicketMerged(
-    ticket.id,
-    merge.data?.sha || merge.data?.merge_commit_sha || null
-  );
+  const mergeSha = merge.data?.sha || merge.data?.merge_commit_sha || null;
+  const updated = await markTicketMerged(ticket.id, mergeSha);
   emitTicketUpdated(updated);
+  broadcastRepoFilesMerged({ spaceId: ticket?.spaceId, owner, repo, ticket: updated, sha: mergeSha }).catch(() => {});
   return { ok: true, ticket: updated };
 }
 
@@ -225,11 +295,10 @@ export async function syncPlanPullRequest({ owner, repo, ticket }) {
     if (ticket.status !== 'committed' && ticket.status !== 'merged') {
       await acceptTicket(ticket.id).catch(() => {});
     }
-    const updated = await markTicketMerged(
-      ticket.id,
-      result.data.merge_commit_sha || null
-    );
+    const mergeSha = result.data.merge_commit_sha || null;
+    const updated = await markTicketMerged(ticket.id, mergeSha);
     emitTicketUpdated(updated);
+    broadcastRepoFilesMerged({ spaceId: ticket?.spaceId, owner, repo, ticket: updated, sha: mergeSha }).catch(() => {});
     return { ok: true, state: 'merged', ticket: updated, pr: result.data };
   }
 
@@ -240,6 +309,97 @@ export async function syncPlanPullRequest({ owner, repo, ticket }) {
   }
 
   return { ok: true, state: 'open', ticket, pr: result.data };
+}
+
+/**
+ * Rebase a task's PR onto the current default-branch HEAD after a conflicted
+ * merge (405/409): re-apply the ticket's recorded diffs onto fresh HEAD
+ * content with the same exact-then-fuzzy matcher the edit tool uses, then
+ * move the existing PR branch to the new HEAD (the pull request tracks the
+ * branch automatically). Files whose hunks cannot be applied are reported as
+ * precise conflicts so the run surfaces them instead of a generic
+ * "Merge is blocked".
+ */
+export async function rebaseTaskPullRequest({ owner, repo, ticket, defaultBranch }) {
+  if (!owner || !repo || !ticket?.githubBranch) {
+    return { ok: false, error: 'Ticket has no task branch to rebase' };
+  }
+  if (!Array.isArray(ticket.diffs) || ticket.diffs.length === 0) {
+    return { ok: false, error: 'Ticket has no recorded diffs to re-apply' };
+  }
+  const headRef = await getBranchRef(TOKEN, owner, repo, defaultBranch);
+  if (!headRef.ok) {
+    return { ok: false, error: describeError(headRef, 'Failed to read the default branch HEAD') };
+  }
+  const headSha = headRef.data.object.sha;
+
+  const files = [];
+  const conflicts = [];
+  for (const diff of ticket.diffs) {
+    if (!diff?.filePath || typeof diff.proposed !== 'string') continue;
+    let theirs = null;
+    try {
+      theirs = await fetchFileContent(owner, repo, diff.filePath, TOKEN, headSha);
+    } catch { theirs = null; }
+    if (theirs == null && (diff.action === 'create' || diff.action === 'new')) {
+      // New file: nothing to re-apply against — the proposed content IS the file.
+      files.push({ path: diff.filePath, content: diff.proposed });
+      continue;
+    }
+    if (theirs == null) {
+      conflicts.push(diff.filePath);
+      continue;
+    }
+    if (theirs === diff.proposed) {
+      // The change already landed on the default branch — nothing to commit.
+      continue;
+    }
+    const hunks = diffToHunks(String(diff.original ?? ''), diff.proposed);
+    let content = theirs;
+    let failed = false;
+    for (const hunk of hunks) {
+      const match = await findMatch(content, hunk.oldString, { filePath: diff.filePath });
+      if (!match || match.ambiguous || match.timeout) {
+        failed = true;
+        break;
+      }
+      content = content.slice(0, match.index) + hunk.newString + content.slice(match.index + match.length);
+    }
+    if (failed) {
+      conflicts.push(diff.filePath);
+      continue;
+    }
+    files.push({ path: diff.filePath, content });
+  }
+
+  if (conflicts.length > 0) {
+    return {
+      ok: false,
+      error: `Rebase conflicts in: ${conflicts.join(', ')}. Another change landed on the same regions — resolve manually or retry the task.`,
+      conflicts,
+    };
+  }
+  if (files.length === 0) {
+    return { ok: false, error: 'Every change is already on the default branch' };
+  }
+
+  await deleteBranchRef(TOKEN, owner, repo, ticket.githubBranch).catch(() => {});
+  const branchResult = await createBranchRef(TOKEN, owner, repo, ticket.githubBranch, headSha);
+  if (!branchResult.ok) {
+    return { ok: false, error: describeError(branchResult, 'Failed to move the task branch to the new HEAD') };
+  }
+  const commit = await multiFileCommit(
+    TOKEN,
+    owner,
+    repo,
+    ticket.githubBranch,
+    files,
+    `rebase: ${ticket.githubBranch} onto ${defaultBranch}`
+  );
+  if (!commit.ok) {
+    return { ok: false, error: describeError(commit, 'Failed to commit the rebased files') };
+  }
+  return { ok: true, files: files.map((f) => f.path), headSha };
 }
 
 export async function closePlanPullRequest({ owner, repo, ticket }) {

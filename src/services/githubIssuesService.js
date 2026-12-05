@@ -109,6 +109,13 @@ export async function getPullRequest(token, owner, repo, prNumber) {
   );
 }
 
+export async function getPullRequestFiles(token, owner, repo, prNumber) {
+  return githubFetch(
+    token,
+    `/repos/${enc(owner)}/${enc(repo)}/pulls/${prNumber}/files?per_page=100`
+  );
+}
+
 export async function closePullRequest(token, owner, repo, prNumber) {
   return githubFetch(
     token,

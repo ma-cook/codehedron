@@ -32,6 +32,7 @@ import {
   syncPlanRepoHead,
   closePlanPullRequest,
   refreshRepoContextAfterMerge,
+  rebaseTaskPullRequest,
   getDefaultBranch,
 } from './planPullRequestService';
 import { getBranchRef } from './githubIssuesService';
@@ -252,7 +253,42 @@ async function waitForReviewResolution(handle, coordinates, task, ticketId, defa
         return 'merged';
       }
 
-      mergeError = merged.error;
+      // Conflicted merge (405/409): once per task, rebase the task's branch
+      // onto the current HEAD — re-applying the ticket's recorded diffs with
+      // the edit tool's matcher — and try the merge again. A precise
+      // conflict list surfaces when re-application fails, so the waiting
+      // state explains exactly what is blocked instead of a generic error.
+      let mergeFailure = merged.error;
+      if (merged.permanent && !handle.rebaseAttempted.has(task.id)) {
+        handle.rebaseAttempted.add(task.id);
+        console.warn('[PlanRun] Merge conflicted — attempting rebase of the task branch');
+        try {
+          const rebased = await rebaseTaskPullRequest({ owner, repo, ticket, defaultBranch });
+          if (rebased.ok) {
+            const retried = await approveAndMergePlanPullRequest({ owner, repo, ticket });
+            if (retried.ok) {
+              applyWorkflowTicket(retried.ticket);
+              if (retried.ticket.planTask) applyPlanTask(retried.ticket.planTask);
+              await refreshRepoContextAfterMerge({
+                spaceId: handle.spaceId,
+                owner,
+                repo,
+                defaultBranch,
+                mergeCommitSha: retried.ticket.githubMergeCommitSha,
+              });
+              handle.baseContextLoaded = true;
+              return 'merged';
+            }
+            mergeFailure = retried.error;
+          } else {
+            mergeFailure = rebased.error;
+          }
+        } catch (err) {
+          mergeFailure = err.message;
+        }
+      }
+
+      mergeError = mergeFailure;
       usePlanRunStore.getState().setWaitingForPush(handle.planId, task.id, ticket.id, mergeError);
       const sync = await syncPlanPullRequest({ owner, repo, ticket });
       if (sync.ok && sync.state === 'merged') {
@@ -591,6 +627,7 @@ export async function startPlanRun({ spaceId, planId, boundWindowId, ensureWorke
     baseContextLoaded: false,
     cancelled: false,
     timers: new Map(),
+    rebaseAttempted: new Set(),
   };
 
   runStore.clearError(planId);

@@ -344,7 +344,7 @@ const TASK_TYPE_TOOLS = new Map([
     'create_plan', 'add_task', 'complete_task', 'get_plan',
   ])],
   ['code-gen', new Set([
-    'set_mode', 'ask_user',
+    'set_mode', 'ask_user', 'task',
     'search_code', 'list_files', 'file_outline', 'quick_look', 'read_file',
     'edit', 'write',
     'create_plan', 'add_task', 'complete_task', 'get_plan',

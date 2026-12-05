@@ -976,6 +976,7 @@ const SpaceChat = ({ spaceId, user, isOpen, onClose, onCreateObject, onDiagramGe
         branch: selectedBranch,
         token: null,
         commitSha: getSpaceCommitSha(spaceId),
+        spaceId,
       } : null;
 
       // Plan tools target the plan bound to this chat window (its + button),
@@ -1014,7 +1015,7 @@ const SpaceChat = ({ spaceId, user, isOpen, onClose, onCreateObject, onDiagramGe
         onRetrieval: ({ chunkIds, round }) => {
           console.log(`[ToolRound] Plan tool round ${round}: ${chunkIds.join(', ')}`);
         },
-        onToolProgress: ({ tool, index, total, status }) => {
+        onToolProgress: ({ tool, index, total, status, detail }) => {
           const currentText = streamingRef.current || '';
           let label;
           if (status === 'complete') {
@@ -1022,7 +1023,7 @@ const SpaceChat = ({ spaceId, user, isOpen, onClose, onCreateObject, onDiagramGe
           } else if (status === 'error') {
             label = `Tool ${tool} failed`;
           } else {
-            label = `Executing ${tool} (${index}/${total})...`;
+            label = `Executing ${tool} (${index}/${total})${detail ? ` — ${detail}` : ''}...`;
           }
           streamingRef.current = currentText + '\n' + label;
           updateStreamBubble();
@@ -1350,6 +1351,7 @@ const SpaceChat = ({ spaceId, user, isOpen, onClose, onCreateObject, onDiagramGe
         branch: effBranch,
         token: null,
         commitSha: getSpaceCommitSha(spaceId),
+        spaceId,
       } : null;
 
       // Plan tools target the plan bound to this chat window (its + button).
@@ -1380,7 +1382,7 @@ const SpaceChat = ({ spaceId, user, isOpen, onClose, onCreateObject, onDiagramGe
         onRetrieval: ({ chunkIds, round }) => {
           console.log(`[ToolRound] Tool execution round ${round}: ${chunkIds.join(', ')}`);
         },
-        onToolProgress: ({ tool, index, total, status }) => {
+        onToolProgress: ({ tool, index, total, status, detail }) => {
           const currentText = streamingRef.current || '';
           let label;
           if (status === 'complete') {
@@ -1388,7 +1390,7 @@ const SpaceChat = ({ spaceId, user, isOpen, onClose, onCreateObject, onDiagramGe
           } else if (status === 'error') {
             label = `Tool ${tool} failed`;
           } else {
-            label = `Executing ${tool} (${index}/${total})...`;
+            label = `Executing ${tool} (${index}/${total})${detail ? ` — ${detail}` : ''}...`;
           }
           streamingRef.current = currentText + '\n' + label;
           updateStreamBubble();

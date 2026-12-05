@@ -683,7 +683,7 @@ function hasDistinctiveToken(s) {
 // and the edit fails with re-read guidance.
 const MATCH_TOTAL_BUDGET_MS = 2500;
 
-async function findMatch(content, oldString, { filePath } = {}) {
+export async function findMatch(content, oldString, { filePath } = {}) {
   const exactMatches = findAllExactMatches(content, oldString);
   if (exactMatches.length === 1) {
     return { index: exactMatches[0], length: oldString.length, strategy: 'exact' };
@@ -1210,20 +1210,26 @@ export function getEditedFileSnapshots() {
  * fresh content for each entry makes read/edit/write and the final synthetic
  * diffs reflect the true GitHub baseline.
  *
+ * `skipPaths` keeps files with local uncommitted edits (another window's
+ * in-flight plan work, pending changes) on their working copy — re-anchoring
+ * those to HEAD would revert concurrent work in the shared store.
+ *
  * Returns the fresh content per path so callers can seed their "original" map.
  * Degrades gracefully: a file that fails to fetch keeps its existing entry, and
  * a GitHub rate limit aborts early with whatever was refreshed so far.
  */
-export async function refreshRepoWorkingCopies({ githubContext } = {}) {
+export async function refreshRepoWorkingCopies({ githubContext, skipPaths } = {}) {
   const store = getContentStore();
   const originals = new Map();
   if (!githubContext?.owner || !githubContext?.repo) return originals;
 
+  const skip = skipPaths instanceof Set ? skipPaths : new Set(skipPaths || []);
   const paths = new Set();
   for (const id of store.entries.keys()) {
     if (id.startsWith('repo:')) paths.add(id.slice(5));
     else if (id.startsWith('github:')) paths.add(id.slice(7));
   }
+  for (const path of skip) paths.delete(path);
   if (paths.size === 0) return originals;
 
   const BATCH_SIZE = 8;
@@ -1274,9 +1280,10 @@ function resolvePlanStateForTool(planContext) {
 }
 
 // Broadcast a successful edit/write: other windows and other users' LLMs get
-// a freshness marker for the file, and the plan's activity feed records who
-// touched it. Fire-and-forget — a failed broadcast never fails the edit.
-function notifyFileEditedForTool(filePath, planContext) {
+// a freshness marker for the file (with changed regions so their harness can
+// point a re-read at the exact lines), and the plan's activity feed records
+// who touched it. Fire-and-forget — a failed broadcast never fails the edit.
+function notifyFileEditedForTool(filePath, planContext, { before, after } = {}) {
   try {
     const { plan } = resolvePlanStateForTool(planContext);
     notifyFileEdited({
@@ -1287,11 +1294,13 @@ function notifyFileEditedForTool(filePath, planContext) {
       windowId: planContext?.windowId ?? null,
       providerId: planContext?.providerId || null,
       model: planContext?.model || null,
+      before,
+      after,
     });
   } catch { /* non-fatal */ }
 }
 
-export async function executeTool(name, args, githubContext, fileTree = [], { runSubAgent, depth = 0, planContext } = {}) {
+export async function executeTool(name, args, githubContext, fileTree = [], { runSubAgent, depth = 0, planContext, onSubAgentProgress } = {}) {
   await Promise.race([
     Promise.all([waitForContentStoreHydration(), waitForBase64StoreHydration()]),
     new Promise(r => setTimeout(r, 5000)),
@@ -2099,7 +2108,7 @@ export async function executeTool(name, args, githubContext, fileTree = [], { ru
       await persistFileContent(storeId, filePath, updated);
       console.log(`[Edit] ${filePath}: persisted (round-trip integrity check ran)`);
       editedFileSnapshots.set(filePath, updated);
-      notifyFileEditedForTool(filePath, planContext);
+      notifyFileEditedForTool(filePath, planContext, { before: matchContent, after: updated });
 
       const oldLines = cleanedOldString.split('\n');
       const newLines = newString.split('\n');
@@ -2161,7 +2170,7 @@ export async function executeTool(name, args, githubContext, fileTree = [], { ru
       }
       await persistFileContent(storeId, filePath, content);
       editedFileSnapshots.set(filePath, content);
-      notifyFileEditedForTool(filePath, planContext);
+      notifyFileEditedForTool(filePath, planContext, { before: null, after: content });
 
       // Register the new path in the cached repo tree so subsequent rounds'
       // FILE TREE sees model-created files (previously they stayed invisible
@@ -2220,6 +2229,7 @@ export async function executeTool(name, args, githubContext, fileTree = [], { ru
           githubContext,
           fileTree: effectiveFileTree,
           depth: depth + 1,
+          onProgress: onSubAgentProgress,
         });
         console.log(`[SubAgent] Sub-agent returned ${subResult.length} chars`);
         return { success: true, content: subResult };

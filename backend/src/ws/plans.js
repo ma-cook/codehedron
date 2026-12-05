@@ -103,9 +103,16 @@ export function registerPlanHandlers(io, socket) {
   });
 
   // An LLM edited/wrote a repo file — lets other browsers' running LLMs know
-  // their cached copy of the file may be stale.
-  socket.on('file:changed', ({ spaceId, filePath, planId, userName, providerId, model, at, originWindowId }) => {
+  // their cached copy of the file may be stale (regions = changed-line hints).
+  socket.on('file:changed', ({ spaceId, filePath, planId, userName, providerId, model, at, originWindowId, regions }) => {
     if (!spaceId || !filePath) return;
-    socket.to(`space:${spaceId}`).emit('file:changed', { spaceId, filePath, planId, userName, providerId, model, at, originWindowId });
+    socket.to(`space:${spaceId}`).emit('file:changed', { spaceId, filePath, planId, userName, providerId, model, at, originWindowId, regions });
+  });
+
+  // A PR merged — other browsers refresh their file state for the changed
+  // paths so running harnesses see the new content without a rescan.
+  socket.on('repo:files-changed', ({ spaceId, sha, files }) => {
+    if (!spaceId || !Array.isArray(files)) return;
+    socket.to(`space:${spaceId}`).emit('repo:files-changed', { spaceId, sha, files });
   });
 }
