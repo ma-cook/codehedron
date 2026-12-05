@@ -13,15 +13,28 @@
 // saved/exported. The module is pure (no imports, no DOM) so it also runs in
 // tests and workers.
 //
-// Element schema (see src/stores/htmlBuilderStore.js — Stage 2):
-//   section: { id, type:'section', x, y, width, height,            color }
-//   heading: { id, type:'heading', x, y, width, text,              color, fontSize, align }
-//   paragraph: { id, type:'paragraph', x, y, width, text,          color, fontSize, align }
-//   image:   { id, type:'image',   x, y, width, height, src, alt }
-//   button:  { id, type:'button',  x, y, width, height, text,      color, background, href }
-//   divider: { id, type:'divider', x, y, width }
-//   container: { id, type:'container', x, y, width, height,       color } (alias of section)
-//   text:    { id, type:'text',    x, y, width, text,             color, fontSize, align } (alias of paragraph)
+// Element schema (see src/stores/htmlBuilderStore.js):
+//   section:   { id, type:'section', x, y, width, height,  color, borderRadius? }
+//   heading:   { id, type:'heading', x, y, width, text,    color, fontSize, align, level? }
+//   paragraph: { id, type:'paragraph', x, y, width, text,  color, fontSize, align }
+//   image:     { id, type:'image', x, y, width, height, src, alt, fit?, borderRadius? }
+//   button:    { id, type:'button', x, y, width, text,     color, background, href, paddingY, paddingX, borderRadius? }
+//   divider:   { id, type:'divider', x, y, width }
+//   list:      { id, type:'list', x, y, width, items: string[], ordered, color, fontSize, align }
+//   quote:     { id, type:'quote', x, y, width, text, citation?, color, fontSize, align }
+//   link:      { id, type:'link', x, y, width, text, href, color, fontSize }
+//   shape:     { id, type:'shape', x, y, width, height, shape:'rect'|'ellipse', color?, borderWidth?, borderColor?, borderRadius? }
+//   icon:      { id, type:'icon', x, y, glyph, fontSize?, color? }
+//   spacer:    { id, type:'spacer', x, y, width, height }
+//   video:     { id, type:'video', x, y, width, height, src } (YouTube/Vimeo embed or direct media file)
+//   embed:     { id, type:'embed', x, y, width, height, src } (https-only generic iframe)
+//   container: { id, type:'container', x, y, width, height, color } (alias of section)
+//   text:      { id, type:'text', x, y, width, text, color, fontSize, align } (alias of paragraph)
+//
+// Optional properties understood across types:
+//   opacity      — 0..1, serialized inline when < 1
+//   lineHeight / letterSpacing / fontWeight — text types, serialized when set
+//   hidden       — editor-only visibility flag, skipped by the serializer
 //
 // Every element may also carry an optional `fx` effect record:
 //   fx: { glow, textGlow, filter, animation } — preset values from
@@ -46,6 +59,7 @@ export const DEFAULT_HTML_CANVAS_SIZE = { width: 1280, height: 720 };
 const DEFAULT_PRECISION = 2;
 const DEFAULT_FONT_SIZE = 16;
 const DEFAULT_HEADING_FONT_SIZE = 32;
+const DEFAULT_ICON_FONT_SIZE = 32;
 const MIN_DIMENSION = 1;
 
 // ---------------------------------------------------------------------------
@@ -110,6 +124,80 @@ function safeImageSrc(src) {
   if (/^data:image\//i.test(value)) return value;
   if (/^\//.test(value)) return value;
   return '';
+}
+
+// Direct media file extensions accepted for the video element.
+const MEDIA_FILE_RE = /\.(mp4|webm|ogv|ogg)(\?|#|$)/i;
+
+/**
+ * Normalize a user-supplied video URL into a safe, embeddable source, or ''
+ * when the URL is not recognized. Accepts YouTube watch/short/youtu.be URLs,
+ * Vimeo page URLs (normalized to player embeds), already-normalized embed
+ * URLs (round-trip), and direct https media files. Everything else is
+ * rejected so arbitrary pages cannot be iframed through the video element.
+ */
+export function normalizeEmbedSrc(src) {
+  const value = typeof src === 'string' ? src.trim() : '';
+  if (!value) return '';
+  // Already-normalized embed URLs pass through untouched (round-trip).
+  if (/^https:\/\/(?:www\.)?youtube(?:-nocookie)?\.com\/embed\/[\w-]+/i.test(value)) return value;
+  if (/^https:\/\/player\.vimeo\.com\/video\/\d+/i.test(value)) return value;
+  // Direct media files.
+  if (/^https?:\/\/\S+$/i.test(value) && MEDIA_FILE_RE.test(value)) return value;
+  let m;
+  if ((m = /^https?:\/\/(?:www\.)?youtube\.com\/watch\?(?:[^#]*&)?v=([\w-]+)/i.exec(value))) {
+    return `https://www.youtube.com/embed/${m[1]}`;
+  }
+  if ((m = /^https?:\/\/(?:www\.)?youtube\.com\/shorts\/([\w-]+)/i.exec(value))) {
+    return `https://www.youtube.com/embed/${m[1]}`;
+  }
+  if ((m = /^https?:\/\/youtu\.be\/([\w-]+)/i.exec(value))) {
+    return `https://www.youtube.com/embed/${m[1]}`;
+  }
+  if ((m = /^https?:\/\/(?:www\.)?vimeo\.com\/(\d+)/i.exec(value))) {
+    return `https://player.vimeo.com/video/${m[1]}`;
+  }
+  return '';
+}
+
+// Generic embed (iframe) sources must be plain https URLs — anything else is
+// rejected rather than embedded.
+function safeEmbedSrc(src) {
+  const value = typeof src === 'string' ? src.trim() : '';
+  return /^https:\/\/\S+$/i.test(value) ? value : '';
+}
+
+// ---------------------------------------------------------------------------
+// Optional style parts shared across serializers
+// ---------------------------------------------------------------------------
+
+// Inline `opacity` declaration, or '' when the element is fully opaque.
+function opacityStyle(el, r) {
+  if (Number.isFinite(el.opacity) && el.opacity >= 0 && el.opacity < 1) {
+    return `opacity:${r(el.opacity, 2)}`;
+  }
+  return '';
+}
+
+// Inline `border-radius` declaration, or '' when unset/zero.
+function radiusStyle(el, r) {
+  const radius = num(el.borderRadius, 0);
+  return radius > 0 ? `border-radius:${r(radius)}px` : '';
+}
+
+// Optional typography refinements shared by the text-bearing serializers.
+function textStyleExtras(el, r) {
+  const parts = [];
+  if (Number.isFinite(el.lineHeight) && el.lineHeight > 0) {
+    parts.push(`line-height:${r(el.lineHeight, 2)}`);
+  }
+  if (Number.isFinite(el.letterSpacing) && el.letterSpacing !== 0) {
+    parts.push(`letter-spacing:${r(el.letterSpacing, 2)}px`);
+  }
+  if (Number.isFinite(el.fontWeight) && el.fontWeight > 0) {
+    parts.push(`font-weight:${Math.round(el.fontWeight)}`);
+  }
+  return parts;
 }
 
 // ---------------------------------------------------------------------------
@@ -273,6 +361,10 @@ export function elementToHtmlMarkup(el, options = {}) {
       ];
       const color = typeof el.color === 'string' && el.color ? el.color : 'transparent';
       styles.push(`background:${color}`);
+      const radius = radiusStyle(el, r);
+      if (radius) styles.push(radius);
+      const opacity = opacityStyle(el, r);
+      if (opacity) styles.push(opacity);
       return `<section style="${styles.join('; ')}"${idAttr}${fxAttr}></section>`;
     }
     case 'heading': {
@@ -294,6 +386,9 @@ export function elementToHtmlMarkup(el, options = {}) {
       if (typeof el.fontFamily === 'string' && el.fontFamily.trim()) {
         styles.push(`font-family:${el.fontFamily.trim()}`);
       }
+      styles.push(...textStyleExtras(el, r));
+      const opacity = opacityStyle(el, r);
+      if (opacity) styles.push(opacity);
       return `<${level} style="${styles.join('; ')}"${idAttr}${fxAttr}>${escapeHtml(text)}</${level}>`;
     }
     case 'paragraph':
@@ -315,6 +410,9 @@ export function elementToHtmlMarkup(el, options = {}) {
       if (typeof el.fontFamily === 'string' && el.fontFamily.trim()) {
         styles.push(`font-family:${el.fontFamily.trim()}`);
       }
+      styles.push(...textStyleExtras(el, r));
+      const opacity = opacityStyle(el, r);
+      if (opacity) styles.push(opacity);
       return `<p style="${styles.join('; ')}"${idAttr}${fxAttr}>${escapeHtml(text)}</p>`;
     }
     case 'image': {
@@ -328,8 +426,12 @@ export function elementToHtmlMarkup(el, options = {}) {
         `top:${r(num(el.y))}px`,
         `width:${r(width)}px`,
         `height:${r(height)}px`,
-        'object-fit:cover',
+        `object-fit:${el.fit === 'contain' ? 'contain' : 'cover'}`,
       ];
+      const radius = radiusStyle(el, r);
+      if (radius) styles.push(radius);
+      const opacity = opacityStyle(el, r);
+      if (opacity) styles.push(opacity);
       const alt = typeof el.alt === 'string' ? el.alt : '';
       return `<img src="${escapeHtml(src)}" alt="${escapeHtml(alt)}" style="${styles.join('; ')}"${idAttr}${fxAttr} />`;
     }
@@ -348,7 +450,10 @@ export function elementToHtmlMarkup(el, options = {}) {
         `padding:${r(num(el.paddingY, 10), precision)}px ${r(num(el.paddingX, 18), precision)}px`,
         `background:${typeof el.background === 'string' && el.background ? el.background : '#1d4ed8'}`,
         `color:${typeof el.color === 'string' && el.color ? el.color : '#fff'}`,
+        `border-radius:${r(num(el.borderRadius, 6))}px`,
       ];
+      const opacity = opacityStyle(el, r);
+      if (opacity) styles.push(opacity);
       const label = escapeHtml(text);
       if (/^https?:\/\//i.test(href)) {
         return `<a href="${escapeHtml(href)}" style="${styles.join('; ')}; display:inline-block; text-decoration:none"${idAttr}${fxAttr}>${label}</a>`;
@@ -367,7 +472,191 @@ export function elementToHtmlMarkup(el, options = {}) {
         'border-top:1px solid rgba(0,0,0,0.2)',
         'margin:0',
       ];
+      const opacity = opacityStyle(el, r);
+      if (opacity) styles.push(opacity);
       return `<hr style="${styles.join('; ')}"${idAttr}${fxAttr} />`;
+    }
+    case 'list': {
+      const items = Array.isArray(el.items)
+        ? el.items.map((item) => String(item == null ? '' : item).trim()).filter(Boolean)
+        : [];
+      if (!items.length) return '';
+      const fontSize = Math.max(MIN_DIMENSION, num(el.fontSize, DEFAULT_FONT_SIZE));
+      const align = ['left', 'center', 'right'].includes(el.align) ? el.align : 'left';
+      const tag = el.ordered ? 'ol' : 'ul';
+      const styles = [
+        'position:absolute',
+        `left:${r(num(el.x))}px`,
+        `top:${r(num(el.y))}px`,
+        `width:${r(num(el.width))}px`,
+        'margin:0',
+        `font-size:${r(fontSize)}px`,
+        `text-align:${align}`,
+        `color:${typeof el.color === 'string' && el.color ? el.color : '#000'}`,
+      ];
+      if (typeof el.fontFamily === 'string' && el.fontFamily.trim()) {
+        styles.push(`font-family:${el.fontFamily.trim()}`);
+      }
+      styles.push(...textStyleExtras(el, r));
+      const opacity = opacityStyle(el, r);
+      if (opacity) styles.push(opacity);
+      const lis = items.map((item) => `<li>${escapeHtml(item)}</li>`).join('');
+      return `<${tag} style="${styles.join('; ')}"${idAttr}${fxAttr}>${lis}</${tag}>`;
+    }
+    case 'quote': {
+      const text = el.text == null ? '' : String(el.text);
+      if (!text.trim()) return '';
+      const citation = el.citation == null ? '' : String(el.citation).trim();
+      const fontSize = Math.max(MIN_DIMENSION, num(el.fontSize, DEFAULT_FONT_SIZE));
+      const align = ['left', 'center', 'right'].includes(el.align) ? el.align : 'left';
+      const styles = [
+        'position:absolute',
+        `left:${r(num(el.x))}px`,
+        `top:${r(num(el.y))}px`,
+        `width:${r(num(el.width))}px`,
+        'margin:0',
+        `font-size:${r(fontSize)}px`,
+        `text-align:${align}`,
+        `color:${typeof el.color === 'string' && el.color ? el.color : '#000'}`,
+        'border-left:3px solid rgba(0,0,0,0.2)',
+        'padding-left:12px',
+      ];
+      if (typeof el.fontFamily === 'string' && el.fontFamily.trim()) {
+        styles.push(`font-family:${el.fontFamily.trim()}`);
+      }
+      styles.push(...textStyleExtras(el, r));
+      const opacity = opacityStyle(el, r);
+      if (opacity) styles.push(opacity);
+      const cite = citation
+        ? `<cite style="display:block; font-size:0.85em; margin-top:6px; opacity:0.7">${escapeHtml(citation)}</cite>`
+        : '';
+      return `<blockquote style="${styles.join('; ')}"${idAttr}${fxAttr}>${escapeHtml(text)}${cite}</blockquote>`;
+    }
+    case 'link': {
+      const text = el.text == null ? '' : String(el.text);
+      if (!text.trim()) return '';
+      const rawHref = typeof el.href === 'string' ? el.href.trim() : '';
+      // Only http(s), root-relative and anchor hrefs are embedded.
+      const href = /^(https?:\/\/|\/|#)/i.test(rawHref) ? rawHref : '#';
+      const fontSize = Math.max(MIN_DIMENSION, num(el.fontSize, DEFAULT_FONT_SIZE));
+      const styles = [
+        'position:absolute',
+        `left:${r(num(el.x))}px`,
+        `top:${r(num(el.y))}px`,
+        `width:${r(num(el.width))}px`,
+        'margin:0',
+        `font-size:${r(fontSize)}px`,
+        `color:${typeof el.color === 'string' && el.color ? el.color : '#1d4ed8'}`,
+        'text-decoration:underline',
+      ];
+      if (typeof el.fontFamily === 'string' && el.fontFamily.trim()) {
+        styles.push(`font-family:${el.fontFamily.trim()}`);
+      }
+      styles.push(...textStyleExtras(el, r));
+      const opacity = opacityStyle(el, r);
+      if (opacity) styles.push(opacity);
+      return `<a href="${escapeHtml(href)}" style="${styles.join('; ')}"${idAttr}${fxAttr}>${escapeHtml(text)}</a>`;
+    }
+    case 'shape': {
+      let width = num(el.width);
+      let height = num(el.height);
+      if (width < 0) width = -width;
+      if (height < 0) height = -height;
+      if (width <= 0 || height <= 0) return '';
+      const styles = [
+        'position:absolute',
+        `left:${r(num(el.x))}px`,
+        `top:${r(num(el.y))}px`,
+        `width:${r(width)}px`,
+        `height:${r(height)}px`,
+      ];
+      const color = typeof el.color === 'string' && el.color ? el.color : 'transparent';
+      styles.push(`background:${color}`);
+      if (el.shape === 'ellipse') {
+        styles.push('border-radius:50%');
+      } else {
+        const radius = radiusStyle(el, r);
+        if (radius) styles.push(radius);
+      }
+      const borderWidth = num(el.borderWidth, 0);
+      if (borderWidth > 0) {
+        const borderColor =
+          typeof el.borderColor === 'string' && el.borderColor ? el.borderColor : '#000';
+        styles.push(`border:${r(borderWidth)}px solid ${borderColor}`);
+      }
+      const opacity = opacityStyle(el, r);
+      if (opacity) styles.push(opacity);
+      return `<div style="${styles.join('; ')}" data-el-kind="shape"${idAttr}${fxAttr}></div>`;
+    }
+    case 'icon': {
+      const glyph = el.glyph == null ? '' : String(el.glyph);
+      if (!glyph.trim()) return '';
+      const fontSize = Math.max(MIN_DIMENSION, num(el.fontSize, DEFAULT_ICON_FONT_SIZE));
+      const styles = [
+        'position:absolute',
+        `left:${r(num(el.x))}px`,
+        `top:${r(num(el.y))}px`,
+        `font-size:${r(fontSize)}px`,
+        'line-height:1',
+      ];
+      if (typeof el.color === 'string' && el.color) {
+        styles.push(`color:${el.color}`);
+      }
+      const opacity = opacityStyle(el, r);
+      if (opacity) styles.push(opacity);
+      return `<span style="${styles.join('; ')}"${idAttr}${fxAttr}>${escapeHtml(glyph)}</span>`;
+    }
+    case 'spacer': {
+      let width = num(el.width);
+      let height = num(el.height);
+      if (width < 0) width = -width;
+      if (height < 0) height = -height;
+      if (width <= 0 || height <= 0) return '';
+      const styles = [
+        'position:absolute',
+        `left:${r(num(el.x))}px`,
+        `top:${r(num(el.y))}px`,
+        `width:${r(width)}px`,
+        `height:${r(height)}px`,
+      ];
+      return `<div style="${styles.join('; ')}" data-el-kind="spacer"${idAttr}${fxAttr}></div>`;
+    }
+    case 'video': {
+      const src = normalizeEmbedSrc(el.src);
+      if (!src) return '';
+      const width = Math.max(MIN_DIMENSION, num(el.width, 320));
+      const height = Math.max(MIN_DIMENSION, num(el.height, 180));
+      const styles = [
+        'position:absolute',
+        `left:${r(num(el.x))}px`,
+        `top:${r(num(el.y))}px`,
+        `width:${r(width)}px`,
+        `height:${r(height)}px`,
+        'border:0',
+      ];
+      const opacity = opacityStyle(el, r);
+      if (opacity) styles.push(opacity);
+      if (MEDIA_FILE_RE.test(src)) {
+        return `<video controls src="${escapeHtml(src)}" style="${styles.join('; ')}"${idAttr}${fxAttr}></video>`;
+      }
+      return `<iframe src="${escapeHtml(src)}" style="${styles.join('; ')}" allowfullscreen${idAttr}${fxAttr}></iframe>`;
+    }
+    case 'embed': {
+      const src = safeEmbedSrc(el.src);
+      if (!src) return '';
+      const width = Math.max(MIN_DIMENSION, num(el.width, 320));
+      const height = Math.max(MIN_DIMENSION, num(el.height, 200));
+      const styles = [
+        'position:absolute',
+        `left:${r(num(el.x))}px`,
+        `top:${r(num(el.y))}px`,
+        `width:${r(width)}px`,
+        `height:${r(height)}px`,
+        'border:0',
+      ];
+      const opacity = opacityStyle(el, r);
+      if (opacity) styles.push(opacity);
+      return `<iframe src="${escapeHtml(src)}" style="${styles.join('; ')}" sandbox="allow-scripts allow-same-origin allow-popups allow-forms" allowfullscreen${idAttr}${fxAttr}></iframe>`;
     }
     default:
       return '';
@@ -376,12 +665,14 @@ export function elementToHtmlMarkup(el, options = {}) {
 
 /**
  * Serialize an element list to the HTML document body (one element per line,
- * indented). Unknown/unusable elements are skipped.
+ * indented). Unknown/unusable/hidden elements are skipped. Array order is
+ * paint order — later elements render on top of earlier ones.
  */
 export function elementsToHtml(elements, options = {}) {
   const list = Array.isArray(elements) ? elements : [];
   const indent = typeof options.indent === 'string' ? options.indent : '  ';
   const lines = list
+    .filter((el) => el && typeof el === 'object' && !el.hidden)
     .map((el) => elementToHtmlMarkup(el, options))
     .filter(Boolean)
     .map((markup) => indent + markup);
@@ -648,6 +939,54 @@ function colorOf(value, fallback) {
     : fallback;
 }
 
+// Extract plain text from a tag's inner markup: strip real tags on the RAW
+// inner (escaped entities like &lt; never form real tags), then unescape —
+// the reverse of the serializer's escapeHtml, so text containing literal
+// angle brackets round-trips intact.
+function innerTextOf(inner) {
+  return unescapeHtml(String(inner).replace(/<[^>]*>/g, '')).trim();
+}
+
+// Inline `opacity` back into the optional schema field (undefined when absent
+// or fully opaque — the serializer only emits values below 1).
+function opacityOf(styles) {
+  if (styles.opacity === undefined) return undefined;
+  const n = parseFloat(styles.opacity);
+  if (!Number.isFinite(n) || n >= 1) return undefined;
+  return Math.max(0, n);
+}
+
+// Shared typography properties for the text-bearing element types.
+function textPropsOf(styles) {
+  const lineHeight =
+    styles['line-height'] !== undefined ? px(styles['line-height'], 0) : undefined;
+  const letterSpacing =
+    styles['letter-spacing'] !== undefined ? px(styles['letter-spacing'], 0) : undefined;
+  const fontWeight =
+    styles['font-weight'] !== undefined
+      ? parseFloat(styles['font-weight']) || undefined
+      : undefined;
+  return {
+    fontSize: pxNum(styles, 'font-size', DEFAULT_FONT_SIZE),
+    align: alignOf(styles['text-align']),
+    color: colorOf(styles.color, '#000'),
+    fontFamily: styles['font-family'] || undefined,
+    lineHeight: lineHeight || undefined,
+    letterSpacing: letterSpacing || undefined,
+    fontWeight: fontWeight || undefined,
+  };
+}
+
+// Splits a `border` shorthand ("1px solid #fff") into width + color, or null.
+function parseBorder(value) {
+  const m = /^([\d.]+)px\s+[a-z]+\s+(.+)$/i.exec(String(value || '').trim());
+  if (!m) return null;
+  const width = parseFloat(m[1]);
+  return Number.isFinite(width) && width > 0
+    ? { borderWidth: width, borderColor: m[2].trim() }
+    : null;
+}
+
 /**
  * Parse a single HTML element (as emitted by elementToHtmlMarkup) back into a
  * builder element, or null if the markup does not map to a builder element.
@@ -668,6 +1007,7 @@ export function htmlToElement(html) {
     x: pxNum(styles, 'left'),
     y: pxNum(styles, 'top'),
     width: pxNum(styles, 'width', 0) || undefined,
+    opacity: opacityOf(styles),
     // Effects round-trip: `fx-*` classes recorded by the serializer are
     // restored onto the element's `fx` record (no-op when absent).
     ...fxFromClassName(attrs.class),
@@ -684,33 +1024,29 @@ export function htmlToElement(html) {
         color: styles.background && styles.background !== 'transparent'
           ? styles.background
           : undefined,
+        borderRadius: pxNum(styles, 'border-radius', 0) || undefined,
       };
     }
     case 'h1': case 'h2': case 'h3': case 'h4': case 'h5': case 'h6': {
-      const text = unescapeHtml(tag.inner).replace(/<[^>]*>/g, '').trim();
+      const text = innerTextOf(tag.inner);
       if (!text) return null;
       return {
         ...base,
         type: 'heading',
         level: tag.tag,
         text,
+        ...textPropsOf(styles),
         fontSize: pxNum(styles, 'font-size', DEFAULT_HEADING_FONT_SIZE),
-        align: alignOf(styles['text-align']),
-        color: colorOf(styles.color, '#000'),
-        fontFamily: styles['font-family'] || undefined,
       };
     }
     case 'p': {
-      const text = unescapeHtml(tag.inner).replace(/<[^>]*>/g, '').trim();
+      const text = innerTextOf(tag.inner);
       if (!text) return null;
       return {
         ...base,
         type: 'paragraph',
         text,
-        fontSize: pxNum(styles, 'font-size', DEFAULT_FONT_SIZE),
-        align: alignOf(styles['text-align']),
-        color: colorOf(styles.color, '#000'),
-        fontFamily: styles['font-family'] || undefined,
+        ...textPropsOf(styles),
       };
     }
     case 'img': {
@@ -722,11 +1058,26 @@ export function htmlToElement(html) {
         src,
         alt: typeof attrs.alt === 'string' ? attrs.alt : '',
         height: pxNum(styles, 'height', 90),
+        fit: styles['object-fit'] === 'contain' ? 'contain' : undefined,
+        borderRadius: pxNum(styles, 'border-radius', 0) || undefined,
       };
     }
     case 'a': case 'button': {
-      const text = unescapeHtml(tag.inner).replace(/<[^>]*>/g, '').trim();
+      const text = innerTextOf(tag.inner);
       if (!text) return null;
+      // Inline text links are serialized with text-decoration:underline;
+      // everything else (including the button-as-<a> link form, which emits
+      // text-decoration:none) parses back as a button.
+      if (tag.tag === 'a' && String(styles['text-decoration'] || '').includes('underline')) {
+        return {
+          ...base,
+          type: 'link',
+          text,
+          href: typeof attrs.href === 'string' ? attrs.href : '',
+          ...textPropsOf(styles),
+          color: colorOf(styles.color, '#1d4ed8'),
+        };
+      }
       return {
         ...base,
         type: 'button',
@@ -734,12 +1085,102 @@ export function htmlToElement(html) {
         href: tag.tag === 'a' && typeof attrs.href === 'string' ? attrs.href : '',
         background: colorOf(styles.background, '#1d4ed8'),
         color: colorOf(styles.color, '#fff'),
+        borderRadius: pxNum(styles, 'border-radius', 6),
         ...parsePadding(styles.padding, 10, 18),
       };
     }
     case 'hr':
       if (!base.width) return null;
       return { ...base, type: 'divider' };
+    case 'ul':
+    case 'ol': {
+      const items = [];
+      const liRe = /<li[^>]*>([\s\S]*?)<\/li>/gi;
+      let li;
+      while ((li = liRe.exec(tag.inner)) !== null) {
+        const item = innerTextOf(li[1]);
+        if (item) items.push(item);
+      }
+      if (!items.length) return null;
+      return {
+        ...base,
+        type: 'list',
+        ordered: tag.tag === 'ol',
+        items,
+        ...textPropsOf(styles),
+      };
+    }
+    case 'blockquote': {
+      let inner = tag.inner;
+      let citation = '';
+      const citeMatch = /<cite[^>]*>([\s\S]*?)<\/cite>/i.exec(inner);
+      if (citeMatch) {
+        citation = innerTextOf(citeMatch[1]);
+        inner = inner.slice(0, citeMatch.index) + inner.slice(citeMatch.index + citeMatch[0].length);
+      }
+      const text = innerTextOf(inner);
+      if (!text) return null;
+      return {
+        ...base,
+        type: 'quote',
+        text,
+        citation: citation || undefined,
+        ...textPropsOf(styles),
+      };
+    }
+    case 'div': {
+      const height = pxNum(styles, 'height', 0);
+      if (!base.width || height <= 0) return null;
+      // Spacer and shape both serialize as <div>; the kind attribute
+      // disambiguates them (shape is the default for foreign markup).
+      if (attrs['data-el-kind'] === 'spacer') {
+        return { ...base, type: 'spacer', height };
+      }
+      const isEllipse = String(styles['border-radius'] || '').trim() === '50%';
+      const border = parseBorder(styles.border);
+      return {
+        ...base,
+        type: 'shape',
+        shape: isEllipse ? 'ellipse' : 'rect',
+        height,
+        color: styles.background && styles.background !== 'transparent'
+          ? styles.background
+          : undefined,
+        borderRadius: isEllipse ? undefined : pxNum(styles, 'border-radius', 0) || undefined,
+        borderWidth: border ? border.borderWidth : undefined,
+        borderColor: border ? border.borderColor : undefined,
+      };
+    }
+    case 'span': {
+      const glyph = innerTextOf(tag.inner);
+      if (!glyph) return null;
+      return {
+        ...base,
+        type: 'icon',
+        glyph,
+        fontSize: pxNum(styles, 'font-size', DEFAULT_ICON_FONT_SIZE),
+        color: colorOf(styles.color, undefined),
+      };
+    }
+    case 'iframe': {
+      const src = typeof attrs.src === 'string' ? attrs.src.trim() : '';
+      const height = pxNum(styles, 'height', 0);
+      if (!src || height <= 0) return null;
+      // Sandboxed iframes are generic embeds; plain ones are video embeds and
+      // must normalize to a whitelisted embed/media URL.
+      if (attrs.sandbox !== undefined) {
+        return /^https:\/\//i.test(src) ? { ...base, type: 'embed', src, height } : null;
+      }
+      const normalized = normalizeEmbedSrc(src);
+      return normalized ? { ...base, type: 'video', src: normalized, height } : null;
+    }
+    case 'video': {
+      const src = typeof attrs.src === 'string' ? attrs.src.trim() : '';
+      const height = pxNum(styles, 'height', 0);
+      if (!src || height <= 0) return null;
+      const normalized = normalizeEmbedSrc(src);
+      return normalized ? { ...base, type: 'video', src: normalized, height } : null;
+    }
     default:
       return null;
   }
@@ -755,8 +1196,11 @@ export function htmlToElement(html) {
  */
 export function htmlToElements(html) {
   const source = typeof html === 'string' ? html : '';
-  const bodyStart = source.search(/<body[^>]*>/i);
-  const searchFrom = bodyStart === -1 ? 0 : bodyStart;
+  // Start scanning after the <body> open tag — extracting the body tag itself
+  // would swallow the whole document as one giant balanced tag. Fragments
+  // without a <body> are scanned from the start.
+  const bodyMatch = /<body[^>]*>/i.exec(source);
+  const searchFrom = bodyMatch ? bodyMatch.index + bodyMatch[0].length : 0;
   const elements = [];
   let cursor = searchFrom;
   while (cursor < source.length) {

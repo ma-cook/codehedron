@@ -19,18 +19,31 @@ import {
 // view is byte-for-byte what gets saved/exported.
 //
 // Tool model:
-//   select     — drag/move/resize existing elements
+//   select     — marquee/multi-select, drag/move/resize existing elements
 //   heading    — click to place a heading (h2) text element
 //   paragraph  — click to place a paragraph text element
+//   list       — click to place a bulleted/numbered list
+//   quote      — click to place a blockquote
+//   link       — click to place an inline text link
 //   section    — drag to draw a container box (background shape)
+//   shape      — drag to draw a rectangle (ellipse via the inspector)
 //   divider    — drag to draw a horizontal rule
 //   image      — click to place an image (placeholder src, editable)
 //   button     — click to place a button
+//   icon       — click to place an emoji/icon glyph
+//   spacer     — click to place an invisible spacing box
+//   video      — click to place a YouTube/Vimeo embed or media file
+//   embed      — click to place a generic https iframe
+//
+// Selection is multi: `selectedElementIds` is the source of truth and
+// `selectedElementId` (the last-selected id) is kept in sync for the
+// inspector/FX panel. Z-order is the `elements` array order (later elements
+// paint on top); reorderElements() reshuffles the array.
 //
 // Effects (`glow`, `blur`, `float`, `shake`, `pulse`) live on `element.fx`
 // via setElementStyle(id, { glow, filter, animation }); the FX_*_STYLES block
 // in htmlMarkupService keeps the overlay preview and exported documents in
-// agreement as the effects UI lands (stage 2).
+// agreement.
 // ---------------------------------------------------------------------------
 
 export const HTML_BUILDER_TOOLS = [
@@ -38,9 +51,29 @@ export const HTML_BUILDER_TOOLS = [
   'heading',
   'paragraph',
   'section',
+  'shape',
   'divider',
   'image',
   'button',
+  'list',
+  'quote',
+  'link',
+  'icon',
+  'spacer',
+  'video',
+  'embed',
+];
+
+// Tools offered in the toolbar's "Insert" dropdown (the rest stay as direct
+// toolbar buttons).
+export const HTML_BUILDER_INSERT_TOOLS = [
+  'list',
+  'quote',
+  'link',
+  'icon',
+  'spacer',
+  'video',
+  'embed',
 ];
 
 // Font stack palette applied to newly placed text elements (and changeable on
@@ -108,6 +141,39 @@ function withIds(elements) {
 
 const clampCoord = (n) => (Number.isFinite(n) && n > 0 ? n : 0);
 
+// Fallback hit-test bounds for elements without explicit geometry (text
+// elements carry only a width; icons carry only a font size).
+function elementBounds(el) {
+  const fallbackTextHeight = Number.isFinite(el.fontSize)
+    ? Math.max(18, el.fontSize * 1.6)
+    : 24;
+  return {
+    x: el.x,
+    y: el.y,
+    width: el.width || (el.type === 'icon' ? Math.max(24, (el.fontSize || 24) * 1.5) : 24),
+    height: el.height || fallbackTextHeight,
+  };
+}
+
+// Selection state writer: `selectedElementIds` is the source of truth and
+// `selectedElementId` (last id) stays in sync for the inspector/FX panel.
+function selectionState(ids) {
+  const clean = (Array.isArray(ids) ? ids : []).filter((id) => typeof id === 'string' && id);
+  return {
+    selectedElementIds: clean,
+    selectedElementId: clean.length ? clean[clean.length - 1] : null,
+  };
+}
+
+// Arrow-key nudging within this window counts as one gesture for history.
+const NUDGE_BURST_MS = 600;
+let lastNudgeAt = 0;
+
+// Element types whose height is editable (boxes); the rest are width-only.
+const RESIZABLE_TYPES = new Set(['section', 'image', 'shape', 'spacer', 'video', 'embed']);
+export { RESIZABLE_TYPES as HTML_BUILDER_RESIZABLE_TYPES };
+export { elementBounds as builderElementBounds };
+
 // Default element factories for the click-to-place tools. `at` is the canvas
 // point that was clicked; store-level color/font settings are baked in here so
 // each new element carries the palette state the user picked.
@@ -152,6 +218,19 @@ function makeElement(type, at, { color, fontFamily }) {
         height: 200,
         color: 'transparent',
       };
+    case 'shape':
+      return {
+        id: makeElementId(),
+        type: 'shape',
+        x,
+        y,
+        width: 320,
+        height: 200,
+        shape: 'rect',
+        color: color || '#1d4ed8',
+        borderRadius: 8,
+        borderWidth: 0,
+      };
     case 'divider':
       return { id: makeElementId(), type: 'divider', x, y, width: 320 };
     case 'image':
@@ -179,6 +258,86 @@ function makeElement(type, at, { color, fontFamily }) {
         paddingY: 10,
         paddingX: 18,
       };
+    case 'list':
+      return {
+        id: makeElementId(),
+        type: 'list',
+        x,
+        y,
+        width: 360,
+        items: ['First item', 'Second item', 'Third item'],
+        ordered: false,
+        color: color || '#000000',
+        fontSize: 16,
+        align: 'left',
+        fontFamily: fontFamily || 'monospace',
+      };
+    case 'quote':
+      return {
+        id: makeElementId(),
+        type: 'quote',
+        x,
+        y,
+        width: 360,
+        text: 'Quote text',
+        citation: '',
+        color: color || '#000000',
+        fontSize: 18,
+        align: 'left',
+        fontFamily: fontFamily || 'monospace',
+      };
+    case 'link':
+      return {
+        id: makeElementId(),
+        type: 'link',
+        x,
+        y,
+        width: 200,
+        text: 'Link text',
+        href: 'https://',
+        color: '#1d4ed8',
+        fontSize: 16,
+        fontFamily: fontFamily || 'monospace',
+      };
+    case 'icon':
+      return {
+        id: makeElementId(),
+        type: 'icon',
+        x,
+        y,
+        glyph: '★',
+        fontSize: 32,
+        color: color || '#000000',
+      };
+    case 'spacer':
+      return {
+        id: makeElementId(),
+        type: 'spacer',
+        x,
+        y,
+        width: 320,
+        height: 80,
+      };
+    case 'video':
+      return {
+        id: makeElementId(),
+        type: 'video',
+        x,
+        y,
+        width: 480,
+        height: 270,
+        src: '',
+      };
+    case 'embed':
+      return {
+        id: makeElementId(),
+        type: 'embed',
+        x,
+        y,
+        width: 480,
+        height: 300,
+        src: '',
+      };
     default:
       return null;
   }
@@ -197,14 +356,25 @@ const useHtmlBuilderStore = create((set, get) => ({
   color: '#000000',
   fontFamily: HTML_BUILDER_FONTS[0].value,
 
-  // Committed elements (htmlMarkupService schema).
+  // Committed elements (htmlMarkupService schema). Array order is z-order:
+  // later elements paint on top of earlier ones.
   elements: [],
 
-  // In-progress drag-drawn element (section/divider), or null.
+  // In-progress drag-drawn element (section/divider/shape), or null.
   draft: null,
 
-  // Selected element id (select tool), or null.
+  // Multi-selection (select tool): ids into `elements`, last-selected last.
+  selectedElementIds: [],
+
+  // Backward-compatible single selection (last of selectedElementIds); kept
+  // in sync by selectionState() for the inspector/FX panel subscriptions.
   selectedElementId: null,
+
+  // Internal clipboard (deep-cloned elements) for copy/cut/paste/duplicate.
+  clipboard: [],
+
+  // Snap-to-edges toggle for move gestures (guides rendered by the overlay).
+  snapEnabled: true,
 
   // Overlay visibility: any host UI opens the builder with setOpen(true);
   // HtmlBuilderOverlay renders nothing while this is false.
@@ -260,13 +430,13 @@ const useHtmlBuilderStore = create((set, get) => ({
     const parsed = htmlToElements(text);
     if (!Array.isArray(parsed)) return 0;
     const elements = withIds(parsed);
-    const { elements: prev, history } = get();
+    const { elements: prev, history, selectedElementIds } = get();
     set({
       elements,
       draft: null,
-      selectedElementId: elements.some((el) => el.id === get().selectedElementId)
-        ? get().selectedElementId
-        : null,
+      ...selectionState(
+        selectedElementIds.filter((id) => elements.some((el) => el.id === id))
+      ),
       history: [...history, prev],
       future: [],
     });
@@ -280,7 +450,7 @@ const useHtmlBuilderStore = create((set, get) => ({
     set({
       elements: withIds(elements),
       draft: null,
-      selectedElementId: null,
+      ...selectionState([]),
       history: [],
       future: [],
       canvasSize: sanitizeCanvasSize(canvasSize),
@@ -291,7 +461,7 @@ const useHtmlBuilderStore = create((set, get) => ({
     set({
       elements: [],
       draft: null,
-      selectedElementId: null,
+      ...selectionState([]),
       history: [],
       future: [],
       canvasSize: { ...DEFAULT_HTML_CANVAS_SIZE },
@@ -300,9 +470,292 @@ const useHtmlBuilderStore = create((set, get) => ({
 
   // --- selection ----------------------------------------------------------
 
-  selectElement: (id) => {
+  // Select one element. With `additive` (shift-click) the id is toggled in/out
+  // of the current selection instead of replacing it.
+  selectElement: (id, { additive } = {}) => {
+    const { elements, selectedElementIds } = get();
+    if (!id || !elements.some((el) => el.id === id)) {
+      set(selectionState([]));
+      return;
+    }
+    if (additive) {
+      const next = selectedElementIds.includes(id)
+        ? selectedElementIds.filter((sid) => sid !== id)
+        : [...selectedElementIds, id];
+      set(selectionState(next));
+      return;
+    }
+    set(selectionState([id]));
+  },
+
+  // Replace the selection with the given ids (order preserved).
+  setSelection: (ids) => set(selectionState(Array.isArray(ids) ? ids : [])),
+
+  // Select every visible, unlocked element.
+  selectAll: () => {
     const { elements } = get();
-    set({ selectedElementId: id && elements.some((el) => el.id === id) ? id : null });
+    set(selectionState(elements.filter((el) => !el.locked && !el.hidden).map((el) => el.id)));
+  },
+
+  clearSelection: () => set(selectionState([])),
+
+  // Select all selectable elements intersecting a canvas-space rect (marquee).
+  selectInRect: (rect) => {
+    const { elements } = get();
+    if (!rect || !(rect.width > 0) || !(rect.height > 0)) {
+      set(selectionState([]));
+      return;
+    }
+    const rx = rect.x;
+    const ry = rect.y;
+    const rw = rect.width;
+    const rh = rect.height;
+    const hit = elements
+      .filter((el) => {
+        if (el.locked || el.hidden) return false;
+        const b = elementBounds(el);
+        return b.x < rx + rw && b.x + b.width > rx && b.y < ry + rh && b.y + b.height > ry;
+      })
+      .map((el) => el.id);
+    set(selectionState(hit));
+  },
+
+  // Snap-to-edges toggle (move gestures).
+  setSnapEnabled: (enabled) => set({ snapEnabled: !!enabled }),
+
+  // --- clipboard ----------------------------------------------------------
+
+  // Deep-copy the selection into the internal clipboard. Returns the count.
+  copySelection: () => {
+    const { elements, selectedElementIds } = get();
+    const selected = elements.filter((el) => selectedElementIds.includes(el.id));
+    if (!selected.length) return 0;
+    set({ clipboard: cloneElements(selected) });
+    return selected.length;
+  },
+
+  // Copy then delete the selection. Returns the count.
+  cutSelection: () => {
+    const count = get().copySelection();
+    if (count) get().deleteElements([...get().selectedElementIds]);
+    return count;
+  },
+
+  // Paste the clipboard with a small offset; pasted elements become the
+  // selection. Returns the pasted ids.
+  pasteClipboard: () => {
+    const { clipboard, elements, history } = get();
+    if (!clipboard.length) return [];
+    const clones = cloneElements(clipboard).map((el) => ({
+      ...el,
+      id: makeElementId(),
+      x: clampCoord((el.x || 0) + 16),
+      y: clampCoord((el.y || 0) + 16),
+    }));
+    const ids = clones.map((el) => el.id);
+    set({
+      elements: [...elements, ...clones],
+      history: [...history, elements],
+      future: [],
+      ...selectionState(ids),
+    });
+    return ids;
+  },
+
+  // Copy+paste the selection in one step. Returns the new ids.
+  duplicateSelection: () => {
+    const { elements, selectedElementIds } = get();
+    const selected = elements.filter((el) => selectedElementIds.includes(el.id));
+    if (!selected.length) return [];
+    const clones = cloneElements(selected).map((el) => ({
+      ...el,
+      id: makeElementId(),
+      x: clampCoord((el.x || 0) + 16),
+      y: clampCoord((el.y || 0) + 16),
+    }));
+    const ids = clones.map((el) => el.id);
+    set({
+      elements: [...elements, ...clones],
+      history: [...history, elements],
+      future: [],
+      ...selectionState(ids),
+    });
+    return ids;
+  },
+
+  // --- keyboard nudge -----------------------------------------------------
+
+  // Move the selection by (dx, dy) px. Arrow-key bursts count as one history
+  // entry: the first nudge after NUDGE_BURST_MS of silence pushes history.
+  // Returns false when there is nothing movable selected.
+  nudgeSelection: (dx, dy) => {
+    const { elements, selectedElementIds, history } = get();
+    const idSet = new Set(selectedElementIds);
+    if (!idSet.size) return false;
+    const now = Date.now();
+    const shouldPushHistory = now - lastNudgeAt > NUDGE_BURST_MS;
+    lastNudgeAt = now;
+    set({
+      elements: elements.map((el) =>
+        idSet.has(el.id) && !el.locked
+          ? { ...el, x: clampCoord(el.x + dx), y: clampCoord(el.y + dy) }
+          : el
+      ),
+      ...(shouldPushHistory ? { history: [...history, elements], future: [] } : {}),
+    });
+    return true;
+  },
+
+  // --- z-order ------------------------------------------------------------
+
+  // Reorder the given elements within the array (paint order). 'front'/'back'
+  // move the group to the top/bottom; 'forward'/'backward' swap it one slot
+  // past the adjacent unselected element.
+  reorderElements: (ids, action) => {
+    const { elements, history } = get();
+    const idSet = new Set(Array.isArray(ids) ? ids : []);
+    if (!idSet.size) return;
+    if (!elements.some((el) => idSet.has(el.id))) return;
+    const moving = elements.filter((el) => idSet.has(el.id));
+    const rest = elements.filter((el) => !idSet.has(el.id));
+    let next;
+    if (action === 'front') {
+      next = [...rest, ...moving];
+    } else if (action === 'back') {
+      next = [...moving, ...rest];
+    } else if (action === 'forward' || action === 'backward') {
+      const arr = [...elements];
+      const indices = elements
+        .map((el, i) => (idSet.has(el.id) ? i : -1))
+        .filter((i) => i >= 0);
+      if (action === 'forward') {
+        if (indices[indices.length - 1] >= elements.length - 1) return;
+        for (let k = indices.length - 1; k >= 0; k--) {
+          let j = indices[k] + 1;
+          while (j < arr.length && idSet.has(arr[j].id)) j++;
+          if (j >= arr.length) continue;
+          [arr[indices[k]], arr[j]] = [arr[j], arr[indices[k]]];
+        }
+      } else {
+        if (indices[0] <= 0) return;
+        for (let k = 0; k < indices.length; k++) {
+          let j = indices[k] - 1;
+          while (j >= 0 && idSet.has(arr[j].id)) j--;
+          if (j < 0) continue;
+          [arr[indices[k]], arr[j]] = [arr[j], arr[indices[k]]];
+        }
+      }
+      next = arr;
+    } else {
+      return;
+    }
+    set({ elements: next, history: [...history, elements], future: [] });
+  },
+
+  // --- align / distribute -------------------------------------------------
+
+  // Align the selection. With multiple elements the alignment frame is the
+  // selection's bounding box; a single element aligns against the canvas.
+  alignSelection: (mode) => {
+    const { elements, selectedElementIds, canvasSize, history } = get();
+    const selected = elements.filter(
+      (el) => selectedElementIds.includes(el.id) && !el.locked
+    );
+    if (!selected.length) return;
+    const multi = selected.length > 1;
+    const boundsList = selected.map((el) => ({ el, b: elementBounds(el) }));
+    const frame = multi
+      ? boundsList.reduce(
+          (acc, { b }) => ({
+            x: Math.min(acc.x, b.x),
+            y: Math.min(acc.y, b.y),
+            width: null,
+            height: null,
+            right: Math.max(acc.right, b.x + b.width),
+            bottom: Math.max(acc.bottom, b.y + b.height),
+          }),
+          { x: Infinity, y: Infinity, right: -Infinity, bottom: -Infinity, width: null, height: null }
+        )
+      : { x: 0, y: 0, right: canvasSize.width, bottom: canvasSize.height };
+    frame.width = frame.right - frame.x;
+    frame.height = frame.bottom - frame.y;
+
+    const deltas = new Map();
+    for (const { el, b } of boundsList) {
+      let dx = 0;
+      let dy = 0;
+      switch (mode) {
+        case 'left':
+          dx = frame.x - b.x;
+          break;
+        case 'hcenter':
+          dx = frame.x + (frame.width - b.width) / 2 - b.x;
+          break;
+        case 'right':
+          dx = frame.right - (b.x + b.width);
+          break;
+        case 'top':
+          dy = frame.y - b.y;
+          break;
+        case 'vcenter':
+          dy = frame.y + (frame.height - b.height) / 2 - b.y;
+          break;
+        case 'bottom':
+          dy = frame.bottom - (b.y + b.height);
+          break;
+        default:
+          return;
+      }
+      deltas.set(el.id, { dx, dy });
+    }
+    set({
+      elements: elements.map((el) => {
+        const d = deltas.get(el.id);
+        return d
+          ? { ...el, x: clampCoord(el.x + d.dx), y: clampCoord(el.y + d.dy) }
+          : el;
+      }),
+      history: [...history, elements],
+      future: [],
+    });
+  },
+
+  // Distribute 3+ selected elements evenly along an axis (by leading edge).
+  distributeSelection: (axis) => {
+    if (axis !== 'h' && axis !== 'v') return;
+    const { elements, selectedElementIds, history } = get();
+    const selected = elements.filter(
+      (el) => selectedElementIds.includes(el.id) && !el.locked
+    );
+    if (selected.length < 3) return;
+    const items = selected
+      .map((el) => ({ el, b: elementBounds(el) }))
+      .sort((a, b) => (axis === 'h' ? a.b.x - b.b.x : a.b.y - b.b.y));
+    const first = items[0];
+    const last = items[items.length - 1];
+    const startKey = axis === 'h' ? 'x' : 'y';
+    const start = first.b[startKey];
+    const end = last.b[startKey];
+    const deltas = new Map();
+    const n = items.length - 1;
+    for (let i = 1; i < n; i++) {
+      const target = start + ((end - start) * i) / n;
+      const current = items[i].b[startKey];
+      const delta = target - current;
+      if (Math.abs(delta) > 0.01) deltas.set(items[i].el.id, delta);
+    }
+    if (!deltas.size) return;
+    set({
+      elements: elements.map((el) => {
+        if (!deltas.has(el.id)) return el;
+        const d = deltas.get(el.id);
+        return axis === 'h'
+          ? { ...el, x: clampCoord(el.x + d) }
+          : { ...el, y: clampCoord(el.y + d) };
+      }),
+      history: [...history, elements],
+      future: [],
+    });
   },
 
   // --- history ------------------------------------------------------------
@@ -341,34 +794,34 @@ const useHtmlBuilderStore = create((set, get) => ({
 
   // --- element creation ---------------------------------------------------
 
-  // Click-to-place tools (heading/paragraph/image/button) and click-fallback
-  // for shapes. Returns the new element id (and selects it), or null.
+  // Click-to-place tools (heading/paragraph/image/button and the insert
+  // types). Returns the new element id (and selects it), or null.
   addElement: (type, at = null) => {
     const { elements, history, color, fontFamily } = get();
     const el = makeElement(type, at, { color, fontFamily });
     if (!el) return null;
     // Clicked placement: center click-to-place text on the click point so the
     // element lands under the cursor rather than offset to its bottom-right.
-    const centered = el.type === 'heading' || el.type === 'paragraph';
+    const centered = ['heading', 'paragraph', 'quote', 'link'].includes(el.type);
     if (centered) el.y = Math.max(0, el.y - el.fontSize);
     set({
       elements: [...elements, el],
       history: [...history, elements],
       future: [],
-      selectedElementId: el.id,
+      ...selectionState([el.id]),
       draft: null,
     });
     return el.id;
   },
 
-  // Drag-drawn shapes (section/divider): start a draft at [x, y].
+  // Drag-drawn shapes (section/divider/shape): start a draft at [x, y].
   beginElement: (x, y) => {
     const { tool } = get();
-    if (tool !== 'section' && tool !== 'divider') return null;
+    if (tool !== 'section' && tool !== 'divider' && tool !== 'shape') return null;
     const draft = makeElement(tool, { x, y }, get());
     // Drag-drawn shapes start degenerate (0×0) and grow with the pointer.
     draft.width = 0;
-    if (draft.type === 'section') draft.height = 0;
+    if (draft.type === 'section' || draft.type === 'shape') draft.height = 0;
     // Drag anchor (pointer-down point), stripped again on commit so the
     // committed element stays schema-clean.
     draft.ax = clampCoord(x);
@@ -418,7 +871,7 @@ const useHtmlBuilderStore = create((set, get) => ({
       history: [...history, elements],
       future: [],
       draft: null,
-      selectedElementId: committed.id,
+      ...selectionState([committed.id]),
     });
     return committed.id;
   },
@@ -440,9 +893,10 @@ const useHtmlBuilderStore = create((set, get) => ({
   },
 
   // Resize an element. Text elements and dividers only take `width`; boxes
-  // (section/image) also take `height` (the serializer derives button size
-  // from padding, so button height would be dead data). Minimums keep
-  // elements grabbable. No history push (see moveElement).
+  // (section/image/shape/spacer/video/embed) also take `height` (the
+  // serializer derives button size from padding, so button height would be
+  // dead data). Minimums keep elements grabbable. No history push (see
+  // moveElement).
   resizeElement: (id, { width, height } = {}) => {
     set((state) => ({
       elements: state.elements.map((el) => {
@@ -451,7 +905,7 @@ const useHtmlBuilderStore = create((set, get) => ({
         if (Number.isFinite(width)) {
           next.width = Math.max(24, Math.round(width));
         }
-        const resizable = el.type === 'section' || el.type === 'image';
+        const resizable = RESIZABLE_TYPES.has(el.type);
         if (resizable && Number.isFinite(height)) {
           next.height = Math.max(16, Math.round(height));
         }
@@ -491,14 +945,22 @@ const useHtmlBuilderStore = create((set, get) => ({
     });
   },
 
-  deleteElement: (id) => {
-    const { elements, history, selectedElementId } = get();
-    if (!elements.some((el) => el.id === id)) return;
+  // Delete one element (delegates to deleteElements).
+  deleteElement: (id) => get().deleteElements([id]),
+
+  // Delete a batch of elements with a single history entry; dangling
+  // selection ids are dropped.
+  deleteElements: (ids) => {
+    const { elements, history, selectedElementIds } = get();
+    const idSet = new Set(Array.isArray(ids) ? ids : []);
+    if (!idSet.size) return;
+    const next = elements.filter((el) => !idSet.has(el.id));
+    if (next.length === elements.length) return;
     set({
-      elements: elements.filter((el) => el.id !== id),
+      elements: next,
       history: [...history, elements],
       future: [],
-      selectedElementId: selectedElementId === id ? null : selectedElementId,
+      ...selectionState(selectedElementIds.filter((id) => !idSet.has(id))),
     });
   },
 
@@ -509,7 +971,7 @@ const useHtmlBuilderStore = create((set, get) => ({
       elements: [],
       history: [...history, elements],
       future: [],
-      selectedElementId: null,
+      ...selectionState([]),
       draft: null,
     });
   },

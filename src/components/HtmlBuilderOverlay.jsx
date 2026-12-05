@@ -1,13 +1,16 @@
 // ---------------------------------------------------------------------------
-// HtmlBuilderOverlay — stage 1 overlay for the plane HTML builder.
+// HtmlBuilderOverlay — the plane HTML builder.
 //
 // A full-screen modal mounted once at app level (AppShell, beside DialogHost;
 // renders nothing while htmlBuilderStore.open is false). It opens from the
-// plane object menu buttons (FaceUI isPlane branch). Stage 1 owns:
+// plane object menu buttons (FaceUI isPlane branch). It owns:
 //   • the page canvas (logical size = htmlBuilderStore.canvasSize, scaled to
 //     fit the viewport) with click-to-place tools, drag-drawn shapes,
-//     selection, move and resize gestures
-//   • the tool/palette toolbar (store-driven: setTool/setFontFamily/setColor)
+//     marquee multi-selection, group move with snap guides, and resize
+//   • the tool/palette toolbar with an Insert dropdown and snap toggle
+//     (store-driven: setTool/setFontFamily/setColor/setSnapEnabled)
+//   • the right rail: layers panel (z-order, hide/lock) and the per-element
+//     property inspector (HtmlLayersPanel / HtmlInspector)
 //   • the live code view: store.getHtml() made editable and re-parsed back
 //     through store.applyHtml() on Apply/blur (htmlMarkupService round-trip)
 //   • the exit gate: closing requires a page header — when the header is
@@ -27,19 +30,23 @@ import {
 } from 'react';
 import useHtmlBuilderStore, {
   HTML_BUILDER_TOOLS,
+  HTML_BUILDER_INSERT_TOOLS,
   HTML_BUILDER_FONTS,
   HTML_BUILDER_PRESET_COLORS,
+  HTML_BUILDER_RESIZABLE_TYPES,
+  builderElementBounds,
 } from '../stores/htmlBuilderStore';
 import useDialogStore, { promptDialog, notify } from '../stores/dialogStore';
 import {
-  FX_ANIMATION_PRESETS,
   FX_EFFECT_STYLES,
-  FX_FILTER_PRESETS,
-  FX_GLOW_PRESETS,
-  FX_TEXT_GLOW_PRESETS,
   elementFxClassNames,
+  normalizeEmbedSrc,
 } from '../services/htmlMarkupService';
 import { createDragSession } from '../utils/dragSession';
+import { computeSnap } from '../utils/htmlBuilderSnap';
+import HtmlAlignBar from './htmlBuilder/HtmlAlignBar';
+import HtmlLayersPanel from './htmlBuilder/HtmlLayersPanel';
+import HtmlInspector from './htmlBuilder/HtmlInspector';
 import './HtmlBuilderOverlay.css';
 
 // Toolbar metadata for the store's tool ids (see HTML_BUILDER_TOOLS).
@@ -48,15 +55,37 @@ const TOOL_META = {
   heading: { icon: 'H', title: 'Place a heading (click)' },
   paragraph: { icon: '¶', title: 'Place a paragraph (click)' },
   section: { icon: '▭', title: 'Draw a section box (drag)' },
+  shape: { icon: '◆', title: 'Draw a shape (drag)' },
   divider: { icon: '─', title: 'Draw a divider (drag)' },
   image: { icon: '🖼️', title: 'Place an image (click)' },
   button: { icon: 'B', title: 'Place a button (click)' },
+  list: { icon: '☰', title: 'Place a list (click)' },
+  quote: { icon: '❝', title: 'Place a quote (click)' },
+  link: { icon: '🔗', title: 'Place a text link (click)' },
+  icon: { icon: '★', title: 'Place an emoji/icon glyph (click)' },
+  spacer: { icon: '␣', title: 'Place a spacer (click)' },
+  video: { icon: '▶', title: 'Place a video (YouTube/Vimeo URL, click)' },
+  embed: { icon: '⛶', title: 'Place an embed iframe (https URL, click)' },
 };
 
-const PLACE_TOOLS = new Set(['heading', 'paragraph', 'image', 'button']);
-const DRAW_TOOLS = new Set(['section', 'divider']);
+const PLACE_TOOLS = new Set([
+  'heading',
+  'paragraph',
+  'list',
+  'quote',
+  'link',
+  'image',
+  'button',
+  'icon',
+  'spacer',
+  'video',
+  'embed',
+]);
+const DRAW_TOOLS = new Set(['section', 'divider', 'shape']);
 // Types whose text can be edited in place (double-click).
-const TEXT_EDITABLE_TYPES = new Set(['heading', 'paragraph', 'button']);
+const TEXT_EDITABLE_TYPES = new Set(['heading', 'paragraph', 'button', 'quote', 'link']);
+// Types whose source URL is set via the double-click prompt.
+const URL_PROMPT_TYPES = new Set(['image', 'video', 'embed']);
 
 // ---------------------------------------------------------------------------
 // HtmlBuilderElement — one preview element on the canvas, memoized.
@@ -81,18 +110,22 @@ const HtmlBuilderElement = memo(function HtmlBuilderElement({
   onEditCommit,
   onEditCancel,
 }) {
-  const axis = el.type === 'section' || el.type === 'image' ? 'both' : 'x';
+  const axis = HTML_BUILDER_RESIZABLE_TYPES.has(el.type) ? 'both' : 'x';
   return (
     <div
       className={[
         'hbo-el',
         `hbo-el--${el.type}`,
         selected ? 'hbo-el--selected' : '',
+        el.hidden ? 'hbo-el--hidden' : '',
         elementFxClassNames(el),
       ]
         .filter(Boolean)
         .join(' ')}
-      style={elementStyle(el)}
+      style={{
+        ...elementStyle(el),
+        pointerEvents: el.hidden ? 'none' : undefined,
+      }}
       onPointerDown={
         isDraft || editing ? undefined : (e) => onPointerDown(e, el)
       }
@@ -100,11 +133,7 @@ const HtmlBuilderElement = memo(function HtmlBuilderElement({
         isDraft || editing ? undefined : (e) => onDoubleClick(e, el)
       }
     >
-      {el.type === 'image' ? (
-        <img src={el.src} alt={el.alt || ''} draggable={false} />
-      ) : el.type === 'section' || el.type === 'container' || el.type === 'divider' ? null : (
-        el.text
-      )}
+      {renderElementContent(el)}
       {selected && !editing && (
         <span
           className={`hbo-resize-handle hbo-resize-handle--${axis}`}
@@ -143,6 +172,143 @@ const HtmlBuilderElement = memo(function HtmlBuilderElement({
   );
 });
 
+// Inner content for one preview element (the positioned wrapper carries the
+// shared styles; this renders the type-specific payload).
+function renderElementContent(el) {
+  switch (el.type) {
+    case 'image':
+      return <img src={el.src} alt={el.alt || ''} draggable={false} />;
+    case 'list': {
+      const items = Array.isArray(el.items) ? el.items : [];
+      const ListTag = el.ordered ? 'ol' : 'ul';
+      return (
+        <ListTag
+          style={{
+            margin: 0,
+            paddingLeft: '1.4em',
+            textAlign: el.align || 'left',
+            listStyleType: el.ordered ? 'decimal' : 'disc',
+          }}
+        >
+          {items.map((item, i) => (
+            <li key={i}>{item}</li>
+          ))}
+        </ListTag>
+      );
+    }
+    case 'quote':
+      return (
+        <>
+          {el.text}
+          {el.citation ? (
+            <span
+              style={{
+                display: 'block',
+                fontSize: '0.85em',
+                marginTop: 6,
+                opacity: 0.7,
+              }}
+            >
+              {el.citation}
+            </span>
+          ) : null}
+        </>
+      );
+    case 'link':
+      return (
+        <a
+          href={el.href || '#'}
+          onClick={(e) => e.preventDefault()}
+          style={{ color: 'inherit', textDecoration: 'inherit' }}
+        >
+          {el.text}
+        </a>
+      );
+    case 'video': {
+      const src = normalizeEmbedSrc(el.src);
+      if (!src) return <MediaPlaceholder label="Video — double-click to set URL" />;
+      if (/\.(mp4|webm|ogv|ogg)(\?|#|$)/i.test(src)) {
+        return <video src={src} controls style={{ width: '100%', height: '100%' }} />;
+      }
+      return (
+        <iframe
+          src={src}
+          title="Video embed"
+          allowFullScreen
+          style={{ width: '100%', height: '100%', border: 0, pointerEvents: 'none' }}
+        />
+      );
+    }
+    case 'embed': {
+      const src = typeof el.src === 'string' ? el.src.trim() : '';
+      if (!/^https:\/\//i.test(src)) {
+        return <MediaPlaceholder label="Embed — double-click to set https URL" />;
+      }
+      return (
+        <iframe
+          src={src}
+          title="Embed"
+          sandbox="allow-scripts allow-same-origin allow-popups allow-forms"
+          style={{ width: '100%', height: '100%', border: 0, pointerEvents: 'none' }}
+        />
+      );
+    }
+    case 'icon':
+      return el.glyph;
+    case 'section':
+    case 'container':
+    case 'shape':
+    case 'spacer':
+    case 'divider':
+      return null;
+    default:
+      return el.text;
+  }
+}
+
+// Neutral placeholder shown for media elements without a usable source yet.
+function MediaPlaceholder({ label }) {
+  return (
+    <div
+      style={{
+        width: '100%',
+        height: '100%',
+        display: 'flex',
+        alignItems: 'center',
+        justifyContent: 'center',
+        background: '#e8ebf2',
+        color: '#5a6478',
+        fontSize: 12,
+        fontFamily: 'monospace',
+        textAlign: 'center',
+        padding: 8,
+        boxSizing: 'border-box',
+      }}
+    >
+      {label}
+    </div>
+  );
+}
+
+// Optional style additions shared by the preview (mirrors the serializer's
+// opacity/radius/typography extras so preview ≈ exported page).
+function optionalStyles(el) {
+  const styles = {};
+  if (Number.isFinite(el.opacity) && el.opacity >= 0 && el.opacity < 1) {
+    styles.opacity = el.opacity;
+  }
+  if (Number.isFinite(el.lineHeight) && el.lineHeight > 0) {
+    styles.lineHeight = el.lineHeight;
+  }
+  if (Number.isFinite(el.letterSpacing) && el.letterSpacing !== 0) {
+    styles.letterSpacing = el.letterSpacing;
+  }
+  if (Number.isFinite(el.fontWeight) && el.fontWeight > 0) {
+    styles.fontWeight = el.fontWeight;
+  }
+  return styles;
+}
+
 // Inline style for a builder element on the preview canvas. Mirrors the
 // inline styles elementToHtmlMarkup emits so preview ≈ exported page.
 function elementStyle(el) {
@@ -152,10 +318,29 @@ function elementStyle(el) {
     top: el.y,
     width: el.width,
   };
+  const extras = optionalStyles(el);
   switch (el.type) {
     case 'section':
     case 'container':
-      return { ...base, height: el.height, background: el.color || 'transparent' };
+      return {
+        ...base,
+        height: el.height,
+        background: el.color || 'transparent',
+        ...(el.borderRadius > 0 ? { borderRadius: el.borderRadius } : {}),
+        ...extras,
+      };
+    case 'shape':
+      return {
+        ...base,
+        height: el.height,
+        background: el.color || 'transparent',
+        borderRadius: el.shape === 'ellipse' ? '50%' : el.borderRadius || 0,
+        ...(el.borderWidth > 0
+          ? { border: `${el.borderWidth}px solid ${el.borderColor || '#000'}` }
+          : {}),
+        boxSizing: 'border-box',
+        ...extras,
+      };
     case 'heading':
       return {
         ...base,
@@ -167,6 +352,7 @@ function elementStyle(el) {
         fontWeight: 600,
         lineHeight: 1.25,
         whiteSpace: 'pre-wrap',
+        ...extras,
       };
     case 'paragraph':
     case 'text':
@@ -179,9 +365,52 @@ function elementStyle(el) {
         fontFamily: el.fontFamily,
         lineHeight: 1.5,
         whiteSpace: 'pre-wrap',
+        ...extras,
+      };
+    case 'list':
+      return {
+        ...base,
+        margin: 0,
+        fontSize: el.fontSize,
+        textAlign: el.align || 'left',
+        color: el.color || '#000',
+        fontFamily: el.fontFamily,
+        lineHeight: 1.5,
+        ...extras,
+      };
+    case 'quote':
+      return {
+        ...base,
+        margin: 0,
+        fontSize: el.fontSize,
+        textAlign: el.align || 'left',
+        color: el.color || '#000',
+        fontFamily: el.fontFamily,
+        lineHeight: 1.5,
+        borderLeft: '3px solid rgba(0, 0, 0, 0.2)',
+        paddingLeft: 12,
+        whiteSpace: 'pre-wrap',
+        ...extras,
+      };
+    case 'link':
+      return {
+        ...base,
+        margin: 0,
+        fontSize: el.fontSize,
+        color: el.color || '#1d4ed8',
+        fontFamily: el.fontFamily,
+        textDecoration: 'underline',
+        ...extras,
       };
     case 'image':
-      return { ...base, height: el.height, objectFit: 'cover', display: 'block' };
+      return {
+        ...base,
+        height: el.height,
+        objectFit: el.fit === 'contain' ? 'contain' : 'cover',
+        display: 'block',
+        ...(el.borderRadius > 0 ? { borderRadius: el.borderRadius } : {}),
+        ...extras,
+      };
     case 'button':
       return {
         ...base,
@@ -191,11 +420,35 @@ function elementStyle(el) {
         background: el.background || '#1d4ed8',
         color: el.color || '#fff',
         border: 0,
-        borderRadius: 6,
+        borderRadius: el.borderRadius != null ? el.borderRadius : 6,
         textAlign: 'center',
         fontSize: 16,
         fontFamily: el.fontFamily,
         cursor: 'default',
+        boxSizing: 'border-box',
+        ...extras,
+      };
+    case 'icon':
+      return {
+        position: 'absolute',
+        left: el.x,
+        top: el.y,
+        fontSize: el.fontSize || 32,
+        lineHeight: 1,
+        color: el.color || undefined,
+        userSelect: 'none',
+        ...extras,
+      };
+    case 'spacer':
+      return { ...base, height: el.height };
+    case 'video':
+    case 'embed':
+      return {
+        ...base,
+        height: el.height,
+        border: 0,
+        background: '#0d1017',
+        ...extras,
       };
     case 'divider':
       return {
@@ -203,6 +456,7 @@ function elementStyle(el) {
         height: 0,
         borderTop: '1px solid rgba(0, 0, 0, 0.2)',
         margin: 0,
+        ...extras,
       };
     default:
       return base;
@@ -223,10 +477,43 @@ const HtmlBuilderToolbar = memo(function HtmlBuilderToolbar() {
   const historyLen = useHtmlBuilderStore((s) => s.history.length);
   const futureLen = useHtmlBuilderStore((s) => s.future.length);
   const codeViewOpen = useHtmlBuilderStore((s) => s.codeViewOpen);
+  const snapEnabled = useHtmlBuilderStore((s) => s.snapEnabled);
+  const [insertOpen, setInsertOpen] = useState(false);
+  const insertWrapRef = useRef(null);
+
+  // Direct toolbar tools = everything not in the Insert dropdown.
   const toolButtons = useMemo(
-    () => HTML_BUILDER_TOOLS.map((name) => ({ name, ...TOOL_META[name] })),
+    () =>
+      HTML_BUILDER_TOOLS.filter((name) => !HTML_BUILDER_INSERT_TOOLS.includes(name)).map(
+        (name) => ({ name, ...TOOL_META[name] })
+      ),
     []
   );
+  const insertButtons = useMemo(
+    () => HTML_BUILDER_INSERT_TOOLS.map((name) => ({ name, ...TOOL_META[name] })),
+    []
+  );
+
+  // Close the Insert dropdown on any outside pointer press. Capture phase:
+  // the overlay backdrop stops event propagation in the bubble phase, so a
+  // document-level bubble listener would never observe clicks made inside
+  // the builder window.
+  useEffect(() => {
+    if (!insertOpen) return undefined;
+    const onOutside = (e) => {
+      if (insertWrapRef.current && !insertWrapRef.current.contains(e.target)) {
+        setInsertOpen(false);
+      }
+    };
+    document.addEventListener('pointerdown', onOutside, true);
+    return () => document.removeEventListener('pointerdown', onOutside, true);
+  }, [insertOpen]);
+
+  const pickTool = (name) => {
+    useHtmlBuilderStore.getState().setTool(name);
+    setInsertOpen(false);
+  };
+
   return (
     <div className="hbo-toolbar">
       <div className="hbo-tool-group">
@@ -241,6 +528,32 @@ const HtmlBuilderToolbar = memo(function HtmlBuilderToolbar() {
             {t.icon}
           </button>
         ))}
+        <div className="hbo-insert-wrap" ref={insertWrapRef}>
+          <button
+            type="button"
+            className={`hbo-tool-btn ${insertOpen ? 'active' : ''}`}
+            title="Insert more element types"
+            onClick={() => setInsertOpen((open) => !open)}
+          >
+            ＋▾
+          </button>
+          {insertOpen && (
+            <div className="hbo-insert-menu">
+              {insertButtons.map((t) => (
+                <button
+                  key={t.name}
+                  type="button"
+                  className={`hbo-insert-item ${tool === t.name ? 'active' : ''}`}
+                  title={t.title}
+                  onClick={() => pickTool(t.name)}
+                >
+                  <span className="hbo-insert-glyph">{t.icon}</span>
+                  {t.name.charAt(0).toUpperCase() + t.name.slice(1)}
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
       </div>
       <select
         className="hbo-font-select"
@@ -280,6 +593,16 @@ const HtmlBuilderToolbar = memo(function HtmlBuilderToolbar() {
         />
       </div>
       <div className="hbo-tool-group">
+        <button
+          type="button"
+          className={`hbo-tool-btn ${snapEnabled ? 'active' : ''}`}
+          title="Toggle snap-to-edges while dragging"
+          onClick={() =>
+            useHtmlBuilderStore.getState().setSnapEnabled(!snapEnabled)
+          }
+        >
+          🧲
+        </button>
         <button
           type="button"
           className="hbo-tool-btn"
@@ -423,7 +746,7 @@ const HtmlBuilderOverlay = () => {
   const tool = useHtmlBuilderStore((s) => s.tool);
   const elements = useHtmlBuilderStore((s) => s.elements);
   const draft = useHtmlBuilderStore((s) => s.draft);
-  const selectedElementId = useHtmlBuilderStore((s) => s.selectedElementId);
+  const selectedIds = useHtmlBuilderStore((s) => s.selectedElementIds);
   const canvasSize = useHtmlBuilderStore((s) => s.canvasSize);
   const codeViewOpen = useHtmlBuilderStore((s) => s.codeViewOpen);
 
@@ -440,6 +763,11 @@ const HtmlBuilderOverlay = () => {
   const [editingValue, setEditingValue] = useState('');
   const editingIdRef = useRef(null);
   const editingValueRef = useRef('');
+  // Marquee selection rect (canvas coordinates) while a marquee drag is live.
+  const [marqueeRect, setMarqueeRect] = useState(null);
+  const marqueeRectRef = useRef(null);
+  // Snap guide lines (canvas coordinates) while a move gesture is live.
+  const [snapGuides, setSnapGuides] = useState([]);
   // Measured size of the stage wrapper → canvas scale-to-fit.
   const [stageSize, setStageSize] = useState({ width: 0, height: 0 });
 
@@ -554,10 +882,11 @@ const HtmlBuilderOverlay = () => {
     syncCodeFromDocument();
   }, [syncCodeFromDocument]);
 
-  // Window-level pointer tracking for the active gesture (draw/move/resize).
-  // Commits are rAF-batched via the shared drag session: the store updates at
-  // most once per frame during the gesture, and the final position is applied
-  // on pointerup so history records exactly one entry per drag.
+  // Window-level pointer tracking for the active gesture
+  // (draw/move/resize/marquee). Commits are rAF-batched via the shared drag
+  // session: the store updates at most once per frame during the gesture, and
+  // the final position is applied on pointerup so history records exactly one
+  // entry per drag.
   const attachWindowDrag = useCallback(() => {
     const onMove = (ev) => {
       const d = dragRef.current;
@@ -566,12 +895,45 @@ const HtmlBuilderOverlay = () => {
       const pt = toLogical(ev.clientX, ev.clientY);
       if (d.kind === 'draw') {
         s.updateDraft(pt.x, pt.y);
+      } else if (d.kind === 'marquee') {
+        const rect = {
+          x: Math.min(d.startX, pt.x),
+          y: Math.min(d.startY, pt.y),
+          width: Math.abs(pt.x - d.startX),
+          height: Math.abs(pt.y - d.startY),
+        };
+        marqueeRectRef.current = rect;
+        setMarqueeRect(rect);
       } else if (d.kind === 'move') {
         if (!d.pushed) {
           pushHistorySnapshot(d.prevElements);
           d.pushed = true;
         }
-        s.moveElement(d.id, pt.x - d.offX, pt.y - d.offY);
+        let dx = pt.x - d.startX;
+        let dy = pt.y - d.startY;
+        // Snap the primary element's edges/centers against static elements
+        // and the canvas; the whole group moves by the snapped delta.
+        if (d.primaryBounds) {
+          const intended = {
+            x: d.primaryBounds.x + dx,
+            y: d.primaryBounds.y + dy,
+            width: d.primaryBounds.width,
+            height: d.primaryBounds.height,
+          };
+          const snap = s.snapEnabled
+            ? computeSnap(intended, d.statics, d.canvas)
+            : { dx: 0, dy: 0, guides: [] };
+          dx += snap.dx;
+          dy += snap.dy;
+          if (snap.guides.length || d.guidesActive) {
+            d.guidesActive = snap.guides.length > 0;
+            setSnapGuides(snap.guides);
+          }
+        }
+        for (const id of d.ids) {
+          const origin = d.origins.get(id);
+          if (origin) s.moveElement(id, origin.x + dx, origin.y + dy);
+        }
       } else if (d.kind === 'resize') {
         if (!d.pushed) {
           pushHistorySnapshot(d.prevElements);
@@ -589,13 +951,38 @@ const HtmlBuilderOverlay = () => {
       if (d && d.kind === 'draw') {
         const s = useHtmlBuilderStore.getState();
         if (s.commitDraft()) s.setTool('select');
+      } else if (d && d.kind === 'marquee') {
+        const rect = marqueeRectRef.current;
+        marqueeRectRef.current = null;
+        setMarqueeRect(null);
+        const s = useHtmlBuilderStore.getState();
+        if (rect && (rect.width > 2 || rect.height > 2)) {
+          s.selectInRect(rect);
+          if (d.additive) {
+            // Union the marquee hits with the pre-drag selection.
+            const union = Array.from(
+              new Set([...d.prevSelection, ...s.selectedElementIds])
+            );
+            s.setSelection(union);
+          }
+        } else if (!d.additive) {
+          // Plain click on empty canvas clears the selection.
+          s.clearSelection();
+        }
       }
+      setSnapGuides([]);
       // Code-view freeze ends with the gesture: the one deferred
       // buildHtmlDocument run happens here, not per frame.
       endCodeFreeze();
     };
     const onCancel = () => {
+      const d = dragRef.current;
       dragRef.current = null;
+      if (d && d.kind === 'marquee') {
+        marqueeRectRef.current = null;
+        setMarqueeRect(null);
+      }
+      setSnapGuides([]);
       // Position updates were dropped (dragSession.cancel), but code dirtiness
       // may still be flagged from earlier frames — resync to the store truth.
       endCodeFreeze();
@@ -631,7 +1018,20 @@ const HtmlBuilderOverlay = () => {
     if (e.button !== 0) return;
     const s = useHtmlBuilderStore.getState();
     if (s.tool === 'select') {
-      s.selectElement(null);
+      // Begin a marquee selection drag; a click without movement clears the
+      // selection on release (unless shift-held, which preserves it).
+      const pt = toLogical(e.clientX, e.clientY);
+      dragRef.current = {
+        kind: 'marquee',
+        startX: pt.x,
+        startY: pt.y,
+        additive: e.shiftKey,
+        prevSelection: s.selectedElementIds,
+      };
+      marqueeRectRef.current = { x: pt.x, y: pt.y, width: 0, height: 0 };
+      setMarqueeRect(marqueeRectRef.current);
+      attachWindowDrag();
+      dragSessionRef.current.begin();
       return;
     }
     const pt = toLogical(e.clientX, e.clientY);
@@ -648,16 +1048,52 @@ const HtmlBuilderOverlay = () => {
   const handleElementPointerDown = useCallback((e, el) => {
     if (e.button !== 0) return;
     if (useHtmlBuilderStore.getState().tool !== 'select') return;
+    if (el.locked) {
+      // Locked elements are inert: swallow the press so the canvas does not
+      // start a marquee (or clear the selection) from on top of them.
+      e.stopPropagation();
+      return;
+    }
     e.stopPropagation();
     const s = useHtmlBuilderStore.getState();
-    s.selectElement(el.id);
+    if (e.shiftKey) {
+      // Shift-click toggles membership without starting a drag.
+      s.selectElement(el.id, { additive: true });
+      return;
+    }
+    // Keep the multi-selection when clicking an already-selected element so
+    // the whole group can be dragged together; otherwise select just it.
+    if (!s.selectedElementIds.includes(el.id)) {
+      s.selectElement(el.id);
+    }
+    const state = useHtmlBuilderStore.getState();
+    const ids = state.selectedElementIds.filter((id) => {
+      const candidate = state.elements.find((c) => c.id === id);
+      return candidate && !candidate.locked && !candidate.hidden;
+    });
+    if (!ids.includes(el.id)) ids.push(el.id);
     const pt = toLogical(e.clientX, e.clientY);
+    const moving = ids
+      .map((id) => state.elements.find((c) => c.id === id))
+      .filter(Boolean);
+    const origins = new Map(
+      moving.map((m) => [m.id, builderElementBounds(m)])
+    );
+    const statics = state.elements
+      .filter((m) => !ids.includes(m.id) && !m.hidden)
+      .map((m) => builderElementBounds(m));
     dragRef.current = {
       kind: 'move',
-      id: el.id,
-      offX: pt.x - el.x,
-      offY: pt.y - el.y,
-      prevElements: s.elements,
+      ids,
+      origins,
+      primaryId: el.id,
+      primaryBounds: origins.get(el.id) || null,
+      statics,
+      canvas: { ...state.canvasSize },
+      startX: pt.x,
+      startY: pt.y,
+      guidesActive: false,
+      prevElements: state.elements,
     };
     attachWindowDrag();
     dragSessionRef.current.begin();
@@ -712,11 +1148,16 @@ const HtmlBuilderOverlay = () => {
     setEditingValue(e.target.value);
   }, []);
 
-  const promptForImageUrl = useCallback(async (el) => {
+  const promptForMediaUrl = useCallback(async (el) => {
+    const titles = {
+      image: 'Image URL',
+      video: 'Video URL (YouTube, Vimeo, or direct media file)',
+      embed: 'Embed URL (https only)',
+    };
     const value = await promptDialog({
-      title: 'Image URL',
-      message: 'Enter the image source URL for this element.',
-      label: 'Image URL',
+      title: titles[el.type] || 'Source URL',
+      message: 'Enter the source URL for this element.',
+      label: titles[el.type] || 'URL',
       placeholder: 'https://…',
       initialValue: el.src || '',
       confirmLabel: 'Apply',
@@ -731,10 +1172,11 @@ const HtmlBuilderOverlay = () => {
   const handleElementDoubleClick = useCallback(
     (e, el) => {
       e.stopPropagation();
+      if (el.locked) return;
       if (TEXT_EDITABLE_TYPES.has(el.type)) startTextEdit(el);
-      else if (el.type === 'image') promptForImageUrl(el);
+      else if (URL_PROMPT_TYPES.has(el.type)) promptForMediaUrl(el);
     },
-    [promptForImageUrl, startTextEdit]
+    [promptForMediaUrl, startTextEdit]
   );
 
   // --- code view -------------------------------------------------------------
@@ -821,48 +1263,68 @@ const HtmlBuilderOverlay = () => {
       const s = useHtmlBuilderStore.getState();
       const tag = e.target && e.target.tagName;
       const inTextField = tag === 'INPUT' || tag === 'TEXTAREA';
+      const mod = e.ctrlKey || e.metaKey;
+      if (mod && !inTextField) {
+        const key = e.key.toLowerCase();
+        if (key === 'c') {
+          e.preventDefault();
+          s.copySelection();
+          return;
+        }
+        if (key === 'x') {
+          e.preventDefault();
+          s.cutSelection();
+          return;
+        }
+        if (key === 'v') {
+          e.preventDefault();
+          s.pasteClipboard();
+          return;
+        }
+        if (key === 'd') {
+          e.preventDefault();
+          s.duplicateSelection();
+          return;
+        }
+        if (key === 'a') {
+          e.preventDefault();
+          s.selectAll();
+          return;
+        }
+      }
       if (e.key === 'Escape') {
         // Text fields manage their own Escape (cancel edit / dismiss).
         if (inTextField) return;
         e.preventDefault();
         if (editingId != null) cancelTextEdit();
+        else if (s.selectedElementIds.length) s.clearSelection();
         else void handleClose();
         return;
       }
       if (e.key === 'Delete' || e.key === 'Backspace') {
         if (inTextField || editingId != null) return;
-        if (s.selectedElementId) {
+        if (s.selectedElementIds.length) {
           e.preventDefault();
-          s.deleteElement(s.selectedElementId);
+          s.deleteElements(s.selectedElementIds);
+        }
+        return;
+      }
+      if (e.key.startsWith('Arrow')) {
+        if (inTextField || editingId != null) return;
+        const step = e.shiftKey ? 10 : 1;
+        const dx =
+          e.key === 'ArrowLeft' ? -step : e.key === 'ArrowRight' ? step : 0;
+        const dy =
+          e.key === 'ArrowUp' ? -step : e.key === 'ArrowDown' ? step : 0;
+        if (dx || dy) {
+          e.preventDefault();
+          s.nudgeSelection(dx, dy);
         }
       }
     };
     document.addEventListener('keydown', onKeyDown);
     return () => document.removeEventListener('keydown', onKeyDown);
   }, [open, editingId, handleClose, cancelTextEdit]);
-
-  // --- derived ---------------------------------------------------------------
-  // The element the effects panel edits (select tool selection).
-  const selectedEl = useMemo(
-    () =>
-      selectedElementId
-        ? elements.find((el) => el.id === selectedElementId) || null
-        : null,
-    [elements, selectedElementId]
-  );
-
-  // --- effects panel handlers ------------------------------------------------
-  const setElementFx = useCallback((key, value) => {
-    const id = useHtmlBuilderStore.getState().selectedElementId;
-    if (!id) return;
-    useHtmlBuilderStore.getState().setElementStyle(id, { [key]: value });
-  }, []);
-
-  const clearElementFx = useCallback(() => {
-    const id = useHtmlBuilderStore.getState().selectedElementId;
-    if (!id) return;
-    useHtmlBuilderStore.getState().updateElement(id, { fx: {} });
-  }, []);
 
   // Thin wrapper around the per-element memoized component. Non-dragged
   // elements keep their props (el reference + stable handlers) identical
@@ -873,7 +1335,7 @@ const HtmlBuilderOverlay = () => {
       key={isDraft ? 'draft' : el.id}
       el={el}
       isDraft={isDraft}
-      selected={!isDraft && el.id === selectedElementId}
+      selected={!isDraft && selectedIds.includes(el.id)}
       editing={!isDraft && el.id === editingId}
       editingValue={editingValue}
       onPointerDown={handleElementPointerDown}
@@ -925,128 +1387,84 @@ const HtmlBuilderOverlay = () => {
             palette/history interactions re-render only this row. */}
         <HtmlBuilderToolbar />
 
-        {/* Effects panel: presets for the selected element (stage 2). Hidden
-            with nothing selected — the canvas hint tells the user to select. */}
-        {selectedEl && (
-          <div className="hbo-fx-panel">
-            <span className="hbo-fx-title">Effects</span>
-            <label className="hbo-fx-field">
-              <span>Glow</span>
-              <select
-                value={typeof selectedEl.fx?.glow === 'string' ? selectedEl.fx.glow : ''}
-                onChange={(e) => setElementFx('glow', e.target.value)}
-                title="Box shadow glow (uses the element color)"
-              >
-                {FX_GLOW_PRESETS.map((p) => (
-                  <option key={p.value} value={p.value}>
-                    {p.label}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <label className="hbo-fx-field">
-              <span>Text glow</span>
-              <select
-                value={
-                  typeof selectedEl.fx?.textGlow === 'string'
-                    ? selectedEl.fx.textGlow
-                    : ''
-                }
-                onChange={(e) => setElementFx('textGlow', e.target.value)}
-                title="Text shadow glow (text elements)"
-              >
-                {FX_TEXT_GLOW_PRESETS.map((p) => (
-                  <option key={p.value} value={p.value}>
-                    {p.label}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <label className="hbo-fx-field">
-              <span>Filter</span>
-              <select
-                value={
-                  typeof selectedEl.fx?.filter === 'string'
-                    ? selectedEl.fx.filter
-                    : ''
-                }
-                onChange={(e) => setElementFx('filter', e.target.value)}
-                title="CSS filter preset"
-              >
-                {FX_FILTER_PRESETS.map((p) => (
-                  <option key={p.value} value={p.value}>
-                    {p.label}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <label className="hbo-fx-field">
-              <span>Animate</span>
-              <select
-                value={
-                  typeof selectedEl.fx?.animation === 'string'
-                    ? selectedEl.fx.animation
-                    : ''
-                }
-                onChange={(e) => setElementFx('animation', e.target.value)}
-                title="Animation preset (shine sweep / marching dash paint ::after overlays)"
-              >
-                {FX_ANIMATION_PRESETS.map((p) => (
-                  <option key={p.value} value={p.value}>
-                    {p.label}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <button
-              type="button"
-              className="hbo-fx-clear"
-              onClick={clearElementFx}
-              title="Remove all effects from the selected element"
-            >
-              Clear all
-            </button>
-          </div>
-        )}
+        {/* Align/distribute row (visible while elements are selected). */}
+        <HtmlAlignBar />
 
-        {/* Stage: canvas (+ code view side panel) */}
-        <div
-          className={`hbo-stage ${codeViewOpen ? 'hbo-stage--split' : ''}`}
-        >
-          <div className="hbo-stage-wrap" ref={stageWrapRef}>
-            <div
-              className="hbo-canvas-outer"
-              style={{
-                width: canvasSize.width * scale,
-                height: canvasSize.height * scale,
-              }}
-            >
+        {/* Body: stage (canvas + optional code view) and the right rail
+            (layers + per-element property inspector). */}
+        <div className="hbo-main">
+          <div
+            className={`hbo-stage ${codeViewOpen ? 'hbo-stage--split' : ''}`}
+          >
+            <div className="hbo-stage-wrap" ref={stageWrapRef}>
               <div
-                ref={canvasInnerRef}
-                className={`hbo-canvas ${
-                  tool === 'select' ? '' : 'hbo-canvas--place'
-                }`}
+                className="hbo-canvas-outer"
                 style={{
-                  width: canvasSize.width,
-                  height: canvasSize.height,
-                  transform: `scale(${scale})`,
+                  width: canvasSize.width * scale,
+                  height: canvasSize.height * scale,
                 }}
-                onPointerDown={handleCanvasPointerDown}
               >
-                {elements.map((el) => renderElement(el, false))}
-                {draft && renderElement(draft, true)}
+                <div
+                  ref={canvasInnerRef}
+                  className={`hbo-canvas ${
+                    tool === 'select' ? '' : 'hbo-canvas--place'
+                  }`}
+                  style={{
+                    width: canvasSize.width,
+                    height: canvasSize.height,
+                    transform: `scale(${scale})`,
+                  }}
+                  onPointerDown={handleCanvasPointerDown}
+                >
+                  {elements.map((el) => renderElement(el, false))}
+                  {draft && renderElement(draft, true)}
+                  {marqueeRect && (
+                    <div
+                      className="hbo-marquee"
+                      style={{
+                        left: marqueeRect.x,
+                        top: marqueeRect.y,
+                        width: marqueeRect.width,
+                        height: marqueeRect.height,
+                      }}
+                    />
+                  )}
+                  {snapGuides.map((guide, i) => (
+                    <div
+                      key={`${guide.orientation}-${guide.at}-${i}`}
+                      className={`hbo-guide hbo-guide--${guide.orientation}`}
+                      style={
+                        guide.orientation === 'v'
+                          ? {
+                              left: guide.at,
+                              top: guide.from,
+                              height: Math.max(1, guide.to - guide.from),
+                            }
+                          : {
+                              top: guide.at,
+                              left: guide.from,
+                              width: Math.max(1, guide.to - guide.from),
+                            }
+                      }
+                    />
+                  ))}
+                </div>
               </div>
             </div>
+            {codeViewOpen && (
+              <HtmlCodePane
+                value={codeText}
+                textareaRef={codeTextRef}
+                onChange={handleCodeChange}
+                onBlur={handleCodeBlur}
+                onApply={handleCodeApply}
+              />
+            )}
           </div>
-          {codeViewOpen && (
-            <HtmlCodePane
-              value={codeText}
-              textareaRef={codeTextRef}
-              onChange={handleCodeChange}
-              onBlur={handleCodeBlur}
-              onApply={handleCodeApply}
-            />
-          )}
+          <aside className="hbo-rail">
+            <HtmlLayersPanel />
+            <HtmlInspector />
+          </aside>
         </div>
       </div>
     </div>
