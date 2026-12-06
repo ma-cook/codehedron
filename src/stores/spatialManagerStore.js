@@ -28,6 +28,7 @@ import useObjectsStore from './objectsStore';
 import useConnectionStore from './connectionStore';
 import useLODStore from './lodStore';
 import { getAllCellObjectsForCells } from '../services/cellObjectCache';
+import { notify } from './dialogStore';
 
 /** Set equality helper for the loadedCells no-op guards. */
 const setsEqual = (a, b) => {
@@ -60,6 +61,12 @@ const useSpatialManagerStore = create((set, get) => ({
   loadingCells: new Set(),
   lastCellLoadTime: 0,
   objectsByCell: new Map(), // Map of cellId -> Set of objectIds
+  // Terminal-failure tracking: cells whose loads failed repeatedly (e.g. the
+  // space row is gone — every cells request 404s). Excluded from future load
+  // triggers so a dead space can't produce an endless request storm.
+  failedCells: new Set(),
+  cellLoadFailures: {},        // spaceId -> consecutive failed batches
+  cellLoadFailureNotified: {}, // spaceId -> true once the user was told
 
   // Constants - Optimized for smoother performance with conservative limits
   CELL_LOAD_COOLDOWN: 0, // No cooldown for immediate loading
@@ -222,7 +229,9 @@ const useSpatialManagerStore = create((set, get) => ({
     const state = get();
     return cellCoordsList.filter((coords) => {
       const cellId = getCellId(coords.x, coords.y, coords.z);
-      return !state.loadedCells.has(cellId) && !state.loadingCells.has(cellId);
+      return !state.loadedCells.has(cellId)
+        && !state.loadingCells.has(cellId)
+        && !state.failedCells.has(cellId);
     });
   },
 
@@ -405,6 +414,53 @@ const useSpatialManagerStore = create((set, get) => ({
         const cellId = getCellId(coords.x, coords.y, coords.z);
         get().removeLoadingCell(cellId);
       });
+    }
+
+    // An all-false batch (every cell failed) is a failure even when nothing
+    // threw — spatialPartitioning converts request errors into false entries,
+    // which previously left hasError unset and kept the retry loop alive.
+    if (!hasError && results.length > 0 && results.every((r) => !r)) {
+      hasError = true;
+    }
+
+    // Consecutive-failure circuit breaker: a dead space (404 "Space not
+    // found" on every cells request) must not re-fire the same batch on
+    // every camera move. Three consecutive failed batches mark the cells
+    // terminal for this space and tell the user once.
+    if (hasError) {
+      const failures = (get().cellLoadFailures[currentSpaceId] || 0) + 1;
+      set((state) => ({
+        cellLoadFailures: { ...state.cellLoadFailures, [currentSpaceId]: failures },
+      }));
+      if (failures >= 3) {
+        const failedIds = new Set(get().failedCells);
+        let added = false;
+        cellsToLoadNow.forEach((coords) => {
+          const cellId = getCellId(coords.x, coords.y, coords.z);
+          if (!failedIds.has(cellId)) {
+            failedIds.add(cellId);
+            added = true;
+          }
+        });
+        if (added) set({ failedCells: failedIds });
+        if (!get().cellLoadFailureNotified[currentSpaceId]) {
+          set((state) => ({
+            cellLoadFailureNotified: {
+              ...state.cellLoadFailureNotified,
+              [currentSpaceId]: true,
+            },
+          }));
+          notify('Could not load this space — it may have been deleted, or you no longer have access.', {
+            type: 'error',
+            title: 'Space unavailable',
+          });
+        }
+      }
+    } else if (results.some((r) => r)) {
+      // Any success resets the consecutive-failure counter for the space.
+      set((state) => ({
+        cellLoadFailures: { ...state.cellLoadFailures, [currentSpaceId]: 0 },
+      }));
     }
 
     // Process remaining cells AFTER current batch is fully cleaned up
@@ -919,6 +975,9 @@ const useSpatialManagerStore = create((set, get) => ({
       loadingCells: new Set(),
       lastCellLoadTime: 0,
       objectsByCell: new Map(),
+      failedCells: new Set(),
+      cellLoadFailures: {},
+      cellLoadFailureNotified: {},
     });
   },
 }));

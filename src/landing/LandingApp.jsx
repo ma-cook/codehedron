@@ -213,6 +213,12 @@ function LandingApp({ onOpenSpace, onTryWithoutAccount }) {
         return true;
       } catch (error) {
         console.error('Error creating space:', error);
+        // A silent failure here strands the user: the popup closes paths
+        // never trigger (list never refetches) and nothing explains why.
+        notify(`Could not create the space: ${error.message}`, {
+          type: 'error',
+          title: 'Space creation failed',
+        });
         throw error;
       } finally {
         setIsCreatingSpace(false);

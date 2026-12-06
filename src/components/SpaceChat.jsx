@@ -511,6 +511,10 @@ const SpaceChat = ({ spaceId, user, isOpen, onClose, onCreateObject, onDiagramGe
   const streamBubbleRef = useRef(null);
   const correctionsRef = useRef([]);
   const handledLaunchRequestRef = useRef(null);
+  // Cancel handle for the durable server-scan poller started by this
+  // window's scanRepoForDiagram — without it the poller survives unmount
+  // and space switches, 404-ing a job whose row is long gone.
+  const scanPollCancelRef = useRef(null);
 
   // Presence identity for group-chat row ownership — hoisted so the map does
   // not read sessionStorage per row per render.
@@ -711,6 +715,14 @@ const SpaceChat = ({ spaceId, user, isOpen, onClose, onCreateObject, onDiagramGe
   useEffect(() => {
     if (spaceId) useCodeStore.getState().setSpaceId(spaceId);
   }, [spaceId]);
+
+  // Stop this window's durable scan poller when the window goes away — the
+  // chat remounts per space, so an uncancelled poller would keep polling the
+  // OLD space's job id into the new space (the observed 404 noise).
+  useEffect(() => () => {
+    scanPollCancelRef.current?.();
+    scanPollCancelRef.current = null;
+  }, []);
 
   useEffect(() => {
     if (spaceId) usePlanStore.getState().initSpace(spaceId);
@@ -2039,7 +2051,10 @@ const SpaceChat = ({ spaceId, user, isOpen, onClose, onCreateObject, onDiagramGe
         const session = makeSession(job, 'full', repoForJob);
         saveScanSession(spaceId, session);
         setScanProgress({ stage: 'Queued server scan — keeps running if you close this tab', progress: 2 });
-        pollScanJob({
+        // Cancel any poller this window still has running before starting a
+        // new one — two pollers for the same space would double-poll.
+        scanPollCancelRef.current?.();
+        scanPollCancelRef.current = pollScanJob({
           api,
           session,
           spaceId,

@@ -148,6 +148,12 @@ router.get('/resolve/:slug', async (req, res) => {
 });
 
 export async function getSpaceHandler(req, res) {
+  // A presented-but-invalid token must surface as 401, not as "Space not
+  // found": api-client refreshes on 401 (self-healing an expired access
+  // token), but a 404 here makes owned spaces look deleted.
+  if (req.authFailed) {
+    return res.status(401).json({ error: 'Invalid or expired token' });
+  }
   const userId = req.user?.sub || '';
   try {
     const result = await pool.query(

@@ -42,6 +42,14 @@ export async function requireSpaceReadAccess(req, res, next) {
   const userId = req.user?.sub || null;
   const isWrite = !['GET', 'HEAD', 'OPTIONS'].includes(req.method);
 
+  // A presented-but-invalid token must surface as 401 so the client's
+  // refresh logic can recover; proceeding anonymously would answer
+  // "Space not found" (404) or "Authentication required" for spaces the
+  // caller owns, with no self-healing path.
+  if (req.authFailed) {
+    return res.status(401).json({ error: 'Invalid or expired token' });
+  }
+
   if (isWrite && (!userId || req.guest)) {
     return res.status(401).json({ error: 'Authentication required' });
   }

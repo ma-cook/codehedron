@@ -31,7 +31,13 @@ export function optionalAuth(req, res, next) {
       try {
         req.guest = jwt.verify(token, process.env.JWT_GUEST_SECRET);
       } catch {
-        // No valid token — continue without auth
+        // A token was PRESENTED but could not be verified (typically an
+        // expired access token). Continuing silently as anonymous makes the
+        // space routes answer "404 Space not found" for spaces the user
+        // owns — which the client's 401-refresh logic can never recover
+        // from (it only refreshes on 401). Flag it so access handlers can
+        // answer 401 instead and let the client self-heal.
+        req.authFailed = true;
       }
     }
   }

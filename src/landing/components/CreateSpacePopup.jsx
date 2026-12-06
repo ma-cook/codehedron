@@ -16,6 +16,7 @@ export const CreateSpacePopup = React.memo(
     const [localEmail, setLocalEmail] = useState(initialEmail);
     const [spaceType, setSpaceType] = useState('diagram');
     const [selectedMember, setSelectedMember] = useState(null);
+    const [submitError, setSubmitError] = useState('');
     const spaceNameRef = useRef(null);
     const formRef = useRef(null);
 
@@ -31,6 +32,7 @@ export const CreateSpacePopup = React.memo(
     // Focus input when popup shows
     useEffect(() => {
       if (show && spaceNameRef.current) {
+        setSubmitError('');
         setTimeout(() => {
           if (spaceNameRef.current) {
             spaceNameRef.current.focus();
@@ -65,10 +67,16 @@ export const CreateSpacePopup = React.memo(
         ? selectedMember?.email || ''
         : localEmail.trim();
 
+      setSubmitError('');
       try {
         await onSubmit(localSpaceName.trim(), emailToSubmit, spaceType);
       } catch (error) {
         console.error('Error submitting form:', error);
+        setSubmitError(
+          error?.message
+            ? `Could not create the space: ${error.message}`
+            : 'Could not create the space. Please try again.'
+        );
       }
     };
 
@@ -226,6 +234,23 @@ export const CreateSpacePopup = React.memo(
                 />
               )}
             </div>
+
+            {submitError && (
+              <div
+                style={{
+                  marginBottom: '15px',
+                  padding: '8px 10px',
+                  backgroundColor: 'rgba(220, 53, 69, 0.08)',
+                  border: '1px solid rgba(220, 53, 69, 0.35)',
+                  borderRadius: '4px',
+                  color: '#c9302c',
+                  fontSize: '13px',
+                  fontFamily: 'inherit',
+                }}
+              >
+                {submitError}
+              </div>
+            )}
 
             <div
               style={{

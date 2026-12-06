@@ -2,6 +2,7 @@ import { create } from 'zustand';
 import { api } from '../api-client';
 import { findSpaceOwner } from '../services/sharedSpacesService';
 import { isUuid, resolveSpaceSlug } from '../services/spaceSlugService';
+import { notify } from './dialogStore';
 
 import { setUserPresence } from '../services/presenceService';
 
@@ -299,6 +300,12 @@ const useSpaceManagerStore = create((set, get) => ({
             console.error(
               `Invalid space access: Space ${urlSpaceId} not found or access denied`
             );
+            // spaceError was historically set but never rendered — the user
+            // saw only a silent bounce to the landing page. Say why.
+            notify('This space no longer exists, or you no longer have access to it.', {
+              type: 'error',
+              title: 'Space unavailable',
+            });
             set({
               spaceError: `Space not found or access denied: ${urlSpaceId}`,
               isLoadingSpace: false,
@@ -312,6 +319,10 @@ const useSpaceManagerStore = create((set, get) => ({
             return;
           } catch (error) {
             console.error('Error finding space owner:', error);
+            notify(`Failed to access this space: ${error.message}`, {
+              type: 'error',
+              title: 'Space access error',
+            });
             set({
               spaceError: `Failed to access space: ${urlSpaceId}`,
               isLoadingSpace: false,

@@ -178,6 +178,25 @@ export const pollScanJob = ({ api, session, spaceId, onProgress, hydrate, onFail
       });
       schedule(Math.min(delay * 1.5, 15000));
     } catch (err) {
+      // A 404 means the server no longer has this job row (space deleted,
+      // 30-day retention purge, owner change) — retrying can never succeed.
+      // Terminal immediately instead of burning the retry budget: a stale
+      // localStorage session otherwise 404-spams the console for ~30s after
+      // the row is gone, surviving space switches in the meantime.
+      if (/^404/i.test(String(err?.message || ''))) {
+        console.warn('[durableScan] scan job no longer exists — stopping poll:', err.message);
+        cleanup();
+        clearScanSession(spaceId);
+        onProgress({ isScanning: false, progress: 100, stage: 'Failed' });
+        if (onFailed) {
+          onFailed({
+            ...session,
+            status: 'failed',
+            error: 'Scan job not found — it may have been deleted or expired.',
+          });
+        }
+        return;
+      }
       consecutiveErrors += 1;
       console.warn('[durableScan] poll failed:', err.message);
       if (consecutiveErrors >= MAX_CONSECUTIVE_ERRORS) {

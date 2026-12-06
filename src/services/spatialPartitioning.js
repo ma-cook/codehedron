@@ -16,6 +16,16 @@ const cellExistenceCache = new Map(); // cellId -> { exists: boolean, timestamp:
 const CACHE_DURATION = 60000; // 1 minute cache for cell existence checks
 const MAX_CACHE_SIZE = 1000; // Limit cache size to prevent memory leaks
 
+// A missing space row is TERMINAL, not transient: every cell route answers
+// 404 {"error":"Space not found"} via the requireSpaceReadAccess middleware
+// before cells.js is ever reached. Swallowing it (the old behavior) made the
+// spatial loader retry the same doomed cells forever — a deleted space
+// produced an endless POST storm on every camera move. Callers rethrow this
+// so loadCellsBatch's error path can stop the loop and mark cells failed.
+export const isSpaceNotFoundError = (error) =>
+  !!error && /404/i.test(String(error?.message || error)) &&
+  /space not found/i.test(String(error?.message || error));
+
 // Periodic cache cleanup
 const cleanupCache = () => {
   const now = Date.now();
@@ -316,6 +326,12 @@ const createCellsBatchOptimized = async (userId, spaceId, cellCoordsList) => {
         existingCellIds = new Set(cells.map((c) => c.id));
       }
     } catch (error) {
+      if (isSpaceNotFoundError(error)) {
+        // Terminal: the space row is gone. Retrying or "creating" the cells
+        // can never succeed — propagate so the loader can stop.
+        console.error('Space not found during cell existence check:', error.message);
+        throw error;
+      }
       console.warn('Failed to fetch cell list for existence check:', error);
     }
 
@@ -368,6 +384,12 @@ const createCellsBatchOptimized = async (userId, spaceId, cellCoordsList) => {
     // Return success for all cells
     return cellCoordsList.map(() => true);
   } catch (error) {
+    if (isSpaceNotFoundError(error)) {
+      // Terminal: the per-cell fallback would just 404 the same way — skip
+      // it and propagate so the loader's error path stops the retry loop.
+      console.error('Space not found during cells batch creation:', error.message);
+      throw error;
+    }
     console.error('Failed to create cells batch:', error);
 
     // Fallback: create cells individually
