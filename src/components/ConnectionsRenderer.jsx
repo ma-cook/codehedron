@@ -943,6 +943,7 @@ const ConnectionsRenderer = ({
     connections,
     connectionsVisible,
     focusedObjectId,
+    recentlyCreatedConnectionIds,
     selectedConnection,
     highlightedFlowPathIds,
     showLineTextInput,
@@ -1059,6 +1060,20 @@ const ConnectionsRenderer = ({
     });
   }, [highlightedFlowPathIds, connections, availableObjectIds]);
 
+  // Hand-made connections stay rendered after the source object is deselected:
+  // the user explicitly drew them, so they bypass the focusedObjectId filter
+  // (same spatial-availability guard as flow-path highlights above). The set
+  // is session-scoped — a page reload returns to the hidden-by-default rule.
+  const recentlyCreatedConnections = useMemo(() => {
+    if (!recentlyCreatedConnectionIds?.size || !connections?.length) return [];
+    return connections.filter(conn => {
+      if (!recentlyCreatedConnectionIds.has(conn.id)) return false;
+      const startId = conn.start?.objectId?.toString();
+      const endId = conn.end?.objectId?.toString();
+      return startId && endId && availableObjectIds.has(startId) && availableObjectIds.has(endId);
+    });
+  }, [recentlyCreatedConnectionIds, connections, availableObjectIds]);
+
   // The connection currently being traversed by camera follow. Keep it in the
   // render set even when its far endpoint is outside the focused/visible subset.
   const followConnection = useMemo(() => {
@@ -1088,8 +1103,17 @@ const ConnectionsRenderer = ({
       }
     }
 
+    if (recentlyCreatedConnections.length > 0) {
+      for (const conn of recentlyCreatedConnections) {
+        if (!baseIds.has(conn.id)) {
+          extras.push(conn);
+          baseIds.add(conn.id);
+        }
+      }
+    }
+
     return extras.length > 0 ? [...base, ...extras] : base;
-  }, [connectionsVisible, objectVisibleConnections, focusedConnections, followConnection, highlightedFlowPathIds, flowPathHighlightedConnections]);
+  }, [connectionsVisible, objectVisibleConnections, focusedConnections, followConnection, highlightedFlowPathIds, flowPathHighlightedConnections, recentlyCreatedConnections]);
 
   // PERFORMANCE: Apply frustum culling to only render connections visible in camera
   const { visibleConnections: frustumVisibleConnections } = useFrustumCulledConnections(

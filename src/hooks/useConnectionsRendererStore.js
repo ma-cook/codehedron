@@ -72,6 +72,7 @@ export const useConnectionsRendererStore = () => {
       deletingConnections: state.deletingConnections,
       connectionsVisible: state.connectionsVisible,
       focusedObjectId: state.focusedObjectId,
+      recentlyCreatedConnectionIds: state.recentlyCreatedConnectionIds,
       
       // UI state
       lineTexts: state.lineTexts,

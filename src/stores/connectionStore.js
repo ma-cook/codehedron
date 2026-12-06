@@ -50,6 +50,10 @@ const useConnectionStore = create((set, get) => ({
   connectionsLoaded: false,
   connectionsVisible: false, // Toggle to show/hide all connection lines - default OFF on startup
   focusedObjectId: null, // Object ID to show connections for when globally hidden
+  // Connections the user hand-made via the two-click face-indicator flow.
+  // They bypass the focus filter so a manually drawn line stays visible when
+  // the source object is deselected (session-scoped: reset with the space).
+  recentlyCreatedConnectionIds: new Set(),
 
   // Track connections being deleted to prevent re-addition during async deletion
   deletingConnections: new Set(), // Set of connection IDs being deleted
@@ -136,6 +140,18 @@ const useConnectionStore = create((set, get) => ({
     });
   },
 
+  // Flag a hand-created connection so the renderer keeps it visible even when
+  // connections are globally hidden and no object is focused.
+  markConnectionRecentlyCreated: (connectionId) => {
+    if (!connectionId) return;
+    set((state) => {
+      if (state.recentlyCreatedConnectionIds.has(connectionId)) return state;
+      const next = new Set(state.recentlyCreatedConnectionIds);
+      next.add(connectionId);
+      return { recentlyCreatedConnectionIds: next };
+    });
+  },
+
   // Bulk add connections in a single state update to prevent re-render loops
   bulkAddConnections: (connectionsArray) => {
     if (
@@ -206,10 +222,13 @@ const useConnectionStore = create((set, get) => ({
       const filteredConns = state.connections.filter(
           (conn) => conn.id !== connectionId
         );
+      const newRecentlyCreated = new Set(state.recentlyCreatedConnectionIds);
+      newRecentlyCreated.delete(connectionId);
       const newState = {
         connections: filteredConns,
         connectionsByObjectId: _buildConnectionsByObjectId(filteredConns),
         deletingConnections: newDeletingSet,
+        recentlyCreatedConnectionIds: newRecentlyCreated,
         // Clean up related state
         lineTexts: Object.fromEntries(
           Object.entries(state.lineTexts).filter(([id]) => id !== connectionId)
@@ -927,10 +946,13 @@ const useConnectionStore = create((set, get) => ({
           (conn) =>
             conn.start?.objectId !== objectId && conn.end?.objectId !== objectId
         );
+      const newRecentlyCreated = new Set(state.recentlyCreatedConnectionIds);
+      connectionIdsToDelete.forEach((id) => newRecentlyCreated.delete(id));
       const newState = {
         connections: filteredConns,
         connectionsByObjectId: _buildConnectionsByObjectId(filteredConns),
         deletingConnections: newDeletingSet,
+        recentlyCreatedConnectionIds: newRecentlyCreated,
         // Clean up related state
         lineTexts: Object.fromEntries(
           Object.entries(state.lineTexts).filter(
@@ -1064,6 +1086,7 @@ const useConnectionStore = create((set, get) => ({
       connectionEndPoint: null,
       connectionsLoaded: false,
       deletingConnections: new Set(),
+      recentlyCreatedConnectionIds: new Set(),
     });
   },
 }));

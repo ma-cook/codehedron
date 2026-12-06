@@ -355,6 +355,9 @@ export const handleFaceIndicatorClick = async ({
     } else {
       console.log('➕ Adding new connection to store:', connectionId);
       useConnectionStore.getState().addConnection(newConnection);
+      // Hand-made connections stay visible after the source object is
+      // deselected: the renderer bypasses the focus filter for these ids.
+      useConnectionStore.getState().markConnectionRecentlyCreated(connectionId);
     }
 
     // Save to database; if error, rollback state
