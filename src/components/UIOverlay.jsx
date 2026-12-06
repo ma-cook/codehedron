@@ -1528,18 +1528,24 @@ const UIOverlay = ({
 
   // Stable per-window dispatchers so memoized ChatWindowInstance windows stop
   // re-rendering on every host pass. Rebuilt only when the window list or the
-  // underlying handlers change.
+  // underlying handlers change. The primary window (id 0) is gated by chatOpen
+  // and never enters the chatWindows list, so its dispatchers are seeded
+  // explicitly — without them `add.get(0)`/`plan.get(0)` are undefined and the
+  // primary window loses its "+" buttons.
   const chatWindowDispatch = useMemo(() => {
     const close = new Map();
     const add = new Map();
     const plan = new Map();
+    close.set(0, () => handleClosePrimaryChat());
+    add.set(0, () => handleAddChat(0));
+    plan.set(0, () => handleCreatePlanWindow(0));
     for (const id of chatWindows) {
       close.set(id, () => handleCloseChat(id));
       add.set(id, () => handleAddChat(id));
       plan.set(id, () => handleCreatePlanWindow(id));
     }
     return { close, add, plan };
-  }, [chatWindows, handleCloseChat, handleAddChat, handleCreatePlanWindow]);
+  }, [chatWindows, handleCloseChat, handleAddChat, handleCreatePlanWindow, handleClosePrimaryChat]);
 
   // Slot elements are props of the memoized TopBar: wrap them so their
   // identity survives host re-renders and TopBar can skip rendering entirely

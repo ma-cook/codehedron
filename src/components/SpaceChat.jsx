@@ -427,6 +427,35 @@ const SpaceChat = ({ spaceId, user, isOpen, onClose, onCreateObject, onDiagramGe
     return undefined;
   }, [resizing, onLayoutChange]);
 
+  // Window-level pointer routing for the active move/resize gesture. The
+  // sessions no-op while inactive, so these listeners live for the window's
+  // lifetime: moves are coalesced to ≤1 chatWindowStore write per frame,
+  // pointerup applies the final position, and pointercancel aborts cleanly.
+  // Without this routing the sessions begin on mousedown but never receive
+  // an event — the window neither moves nor resizes.
+  useEffect(() => {
+    const routeMove = (e) => {
+      moveSessionRef.current?.move(e);
+      resizeSessionRef.current?.move(e);
+    };
+    const routeUp = (e) => {
+      moveSessionRef.current?.end(e);
+      resizeSessionRef.current?.end(e);
+    };
+    const routeCancel = () => {
+      moveSessionRef.current?.cancel();
+      resizeSessionRef.current?.cancel();
+    };
+    window.addEventListener('pointermove', routeMove);
+    window.addEventListener('pointerup', routeUp);
+    window.addEventListener('pointercancel', routeCancel);
+    return () => {
+      window.removeEventListener('pointermove', routeMove);
+      window.removeEventListener('pointerup', routeUp);
+      window.removeEventListener('pointercancel', routeCancel);
+    };
+  }, []);
+
   const handleResizeStart = (edge, e) => {
     e.preventDefault();
     e.stopPropagation();
