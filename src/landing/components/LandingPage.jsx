@@ -327,6 +327,24 @@ export const LandingPage = React.memo(({ onRegister, onTryWithoutAccount }) => {
           </div>
         </section>
 
+        <section className="harness-strip" aria-label="AI harness capabilities">
+          <div className="harness-card">
+            <div className="harness-copy">
+              <p className="feature-title">AI harness</p>
+              <h2 className="harness-headline">An agent grounded in your architecture map</h2>
+            </div>
+            <ul className="feature-list harness-list">
+              {[
+                'Reads your diagram, import graph, and code context before acting',
+                'Tool-using workflow: search, read, edit, and write files with diagnostics',
+                'Plan and Code modes with review before changes are pushed',
+              ].map((item) => (
+                <Bullet key={item}>{item}</Bullet>
+              ))}
+            </ul>
+          </div>
+        </section>
+
         <section className="feature-strip" aria-label="What you get">
           {FEATURE_GROUPS.map((group) => (
             <div key={group.title} className="feature-card">

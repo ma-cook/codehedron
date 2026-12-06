@@ -13,9 +13,9 @@ export const SITE_SEO = {
   name: 'CodeHedron',
   url: 'https://codehedron.dev',
   githubUrl: 'https://github.com/ma-cook/codehedron',
-  title: 'CodeHedron — 3D Diagram Tool with True X/Y/Z Positioning (Not 2D Isometric)',
+  title: 'CodeHedron — 3D Diagram Tool with True X/Y/Z Positioning',
   description:
-    'CodeHedron is a browser-based 3D diagram tool where every object has true X, Y and Z positioning in a shared spatial scene — not a flat 2D isometric canvas. Build 3D architecture diagrams, 3D mind maps and spatial data visualizations, scan GitHub repositories into 3D code maps, and collaborate with your team in real time. Free to start, no install.',
+    'CodeHedron is a browser-based 3D diagram tool where every object has true X, Y and Z positioning in a shared spatial scene. Build 3D architecture diagrams, 3D mind maps and spatial data visualizations, scan GitHub repositories into 3D code maps, and collaborate with your team in real time. Free to start, no install.',
   keywords: [
     '3D diagram tool',
     'true 3D diagram software',

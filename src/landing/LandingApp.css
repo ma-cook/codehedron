@@ -428,6 +428,37 @@
   }
 }
 
+/* ---- AI harness strip ---- */
+
+.harness-strip {
+  margin-top: clamp(20px, 3.5vh, 40px);
+}
+
+.harness-card {
+  display: grid;
+  grid-template-columns: minmax(0, 34fr) minmax(0, 66fr);
+  gap: 16px 24px;
+  align-items: start;
+  padding: 18px 20px;
+  border: 1px solid var(--lp-border);
+  border-top: 2px solid rgba(204, 133, 0, 0.55);
+  border-radius: 12px;
+  background: transparent;
+}
+
+.harness-headline {
+  margin: 0;
+  font-size: clamp(18px, 1.8vw, 24px);
+  font-weight: 800;
+  line-height: 1.25;
+  color: var(--lp-ink);
+}
+
+.harness-list {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px 16px;
+}
+
 /* ---- Feature strip ---- */
 
 .feature-strip {
@@ -668,6 +699,12 @@
   .feature-strip {
     grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: 20px 24px;
+  }
+  .harness-card {
+    grid-template-columns: 1fr;
+  }
+  .harness-list {
+    grid-template-columns: 1fr;
   }
 }
 
