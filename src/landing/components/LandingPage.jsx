@@ -7,7 +7,7 @@ const INK = '#0d0d0f';
 
 const HERO_BULLETS = [
   'Auto-scan any GitHub repository into a 3D map',
-  'Write diagrams as Merfolk Markdown, versioned with your code',
+  'Write diagrams as Faerie Markdown, versioned with your code',
   'Real-time collaborative spaces for your whole team',
 ];
 
@@ -41,7 +41,7 @@ const FEATURE_GROUPS = [
   {
     title: 'Author',
     bullets: [
-      'Merfolk Markdown - diagrams as version-controlled text',
+      'Faerie Markdown - diagrams as version-controlled text',
       'Live 2D preview alongside the 3D scene',
     ],
     transform: true,
@@ -108,7 +108,7 @@ const FEATURES = [
   },
   {
     icon: '◈',
-    title: 'Merfolk Markdown — diagrams as code',
+    title: 'Faerie Markdown — diagrams as code',
     blurb: 'Your architecture is plain text: reviewable, diffable and versioned with your source.',
     bullets: [
       'Expressive node and connection types with labels',
@@ -200,9 +200,9 @@ function Bullet({ children }) {
 
 function FeatureTransform() {
   return (
-    <div className="feature-transform" aria-label="Merfolk Markdown rendered as an interactive 3D diagram">
+    <div className="feature-transform" aria-label="Faerie Markdown rendered as an interactive 3D diagram">
       <div className="feature-transform-thumb">
-        <img src="/assets/2dmerfolk.PNG" alt="Merfolk Markdown text rendered as a 2D diagram" />
+        <img src="/assets/2dmerfolk.PNG" alt="Faerie Markdown text rendered as a 2D diagram" />
       </div>
       <span aria-hidden className="feature-transform-arrow">→</span>
       <div className="feature-transform-thumb">

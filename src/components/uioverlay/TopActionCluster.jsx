@@ -175,7 +175,7 @@ const TopActionCluster = ({
 
           notify(`Successfully processed ${result.diagramCount} diagram(s) and created ${result.objectsCreated} 3D objects with ${result.connectionsCreated} connections!`, { duration: 4000 });
         } else {
-          notify('No 3D objects were created. Please check that your Merfolk syntax is correct.', { duration: 3000 });
+          notify('No 3D objects were created. Please check that your Faerie syntax is correct.', { duration: 3000 });
         }
       } catch (error) {
         console.error('Failed to process markdown file:', error);
@@ -360,7 +360,7 @@ const TopActionCluster = ({
               className="top-bar-btn"
               onClick={handleMarkdownUpload}
               disabled={isProcessingMarkdown}
-              title="Upload Markdown with Merfolk diagrams"
+              title="Upload Markdown with Faerie diagrams"
               aria-label="Upload Markdown"
             >
               {isProcessingMarkdown ? '…' : 'M'}

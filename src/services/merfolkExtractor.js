@@ -1,4 +1,7 @@
-const MERFOLK_BLOCK_REGEX = /```merfolk\n([\s\S]*?)```/g;
+// Diagram blocks are fenced as ```faerie (new) or ```merfolk (legacy, still
+// accepted so previously saved markdown keeps parsing). An optional quoted
+// title may follow the fence language before the newline.
+const MERFOLK_BLOCK_REGEX = /```(?:merfolk|faerie)[^\n]*\n([\s\S]*?)```/g;
 
 export function extractMerfolkBlocks(text) {
   if (!text) return [];

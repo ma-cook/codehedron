@@ -46,8 +46,8 @@ export class MarkdownProcessor {
     for (let i = 0; i < lines.length; i++) {
       const line = lines[i];
 
-      // Start of Merfolk block
-      if (line.trim().startsWith('```merfolk')) {
+      // Start of diagram block (```faerie, or legacy ```merfolk)
+      if (/^\s*```(?:faerie|merfolk)/.test(line)) {
         currentBlock = {
           index: blocks.length,
           lineStart: i + 1,
@@ -55,7 +55,7 @@ export class MarkdownProcessor {
         blockContent = [];
 
         // Extract title if present
-        const titleMatch = line.match(/```merfolk\s+"([^"]+)"/);
+        const titleMatch = line.match(/```(?:faerie|merfolk)\s+"([^"]+)"/);
         if (titleMatch) {
           currentBlock.title = titleMatch[1];
         }

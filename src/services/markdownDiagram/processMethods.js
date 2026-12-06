@@ -132,7 +132,7 @@ export const processMethods = {
       // back to the persisted diagram digest in its catch block, so a silent
       // return here would leave is2DReady false and hide the 2D / repository
       // analysis buttons after a page refresh.
-      throw new Error('No Merfolk diagrams found in the stored markdown');
+      throw new Error('No Faerie diagrams found in the stored markdown');
     }
 
     const validGraphs = diagrams
@@ -140,7 +140,7 @@ export const processMethods = {
       .map((d) => d.graph);
 
     if (validGraphs.length === 0) {
-      throw new Error('Stored markdown contained no valid Merfolk diagrams');
+      throw new Error('Stored markdown contained no valid Faerie diagrams');
     }
 
     // Build hierarchy from all graphs
@@ -269,7 +269,7 @@ export const processMethods = {
 
     if (!diagrams || diagrams.length === 0) {
       throw new Error(
-        'No Merfolk diagrams found in the markdown file. Make sure your file contains properly formatted Merfolk syntax with ```merfolk code blocks.'
+        'No Faerie diagrams found in the markdown file. Make sure your file contains properly formatted Faerie syntax with ```faerie code blocks.'
       );
     }
 

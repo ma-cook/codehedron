@@ -197,7 +197,7 @@ async function renderMerfolkToScene(merfolkBlocks, spaceId, user) {
   if (!merfolkBlocks || merfolkBlocks.length === 0) return false;
 
   const markdown = merfolkBlocks
-    .map(block => '```merfolk\n' + block + '\n```')
+    .map(block => '```faerie\n' + block + '\n```')
     .join('\n\n');
 
   return renderMerfolkMarkdownToScene(markdown, spaceId, user);
@@ -1121,7 +1121,7 @@ const SpaceChat = ({ spaceId, user, isOpen, onClose, onCreateObject, onDiagramGe
             )
           , sendPlanId);
           const enrichedMarkdown = enrichedBlocks
-            .map((block) => '```merfolk\n' + block + '\n```')
+            .map((block) => '```faerie\n' + block + '\n```')
             .join('\n\n');
 
           // Persist the plan-generated diagram with the same guarantees a repo

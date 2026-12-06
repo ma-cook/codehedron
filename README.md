@@ -6,11 +6,11 @@ Users authenticate with GitHub, select a repository, and the app produces a expl
 
 ## Scanning Service
 
-The scanning service connects to the GitHub API, recursively fetches every supported source file, parses each one, extracts architectural elements and their relationships, and emits a Merfolk diagram that the layout engine turns into positioned 3D objects.
+The scanning service connects to the GitHub API, recursively fetches every supported source file, parses each one, extracts architectural elements and their relationships, and emits a Faerie diagram that the layout engine turns into positioned 3D objects.
 
 ### Runtime Website Scanner
 
-In addition to static repository scanning, Hoverchart can scan a **live website by URL** and render its runtime behaviour as a 3D Merfolk diagram.
+In addition to static repository scanning, Hoverchart can scan a **live website by URL** and render its runtime behaviour as a 3D Faerie diagram.
 
 Enter a public `https://` URL in the **Scan Live Website** panel, choose a capture duration (5 – 30 seconds), and press **🌐 Scan Runtime**. The app:
 
@@ -25,14 +25,14 @@ Enter a public `https://` URL in the **Scan Live Website** panel, choose a captu
    - Detects the frontend framework at runtime (`React`, `Next.js`, `Vue`, `Angular`, `Svelte`) by inspecting global DevTools hooks
    - Walks the **React fiber tree** (when React is detected) to extract component names, hook usage, and state store presence
    - Falls back to DOM custom-element enumeration for non-framework sites
-3. Maps the captured data to Merfolk node types:
+3. Maps the captured data to Faerie node types:
    - UI Components → `{Component: name}` (Dodecahedron)
    - Event handlers / profiled functions → `[Function: name]` (Cube)
    - API/fetch calls → `((Service: METHOD /path))` (Tetrahedron)
    - State stores (Redux, Zustand, Vuex, MobX) → `[[Store: name]]` (Cube)
    - React hooks → `[Hook: name]` (Cube)
    - External script libraries → `<Library: name>` (Cube)
-4. Generates Merfolk markdown and feeds it into the same layout/3D pipeline used by the static scanner
+4. Generates Faerie markdown and feeds it into the same layout/3D pipeline used by the static scanner
 5. Uploads the markdown to Firebase Storage and persists it to the current space
 
 **Security constraints:** The Cloud Function blocks `localhost`, `127.0.0.1`, `0.0.0.0`, all RFC-1918 private ranges (`10.x`, `172.16-31.x`, `192.168.x`), and link-local addresses. It enforces a hard 30-second navigation timeout and a 2-minute Cloud Function timeout. A maximum of 3 concurrent headless browser instances are allowed.
@@ -78,21 +78,21 @@ After an initial scan the app records the commit SHA. When the rescan button is 
 1. Fetches the latest commit SHA (single API call)
 2. If unchanged → "No changes detected" with no further API calls
 3. If changed → uses the GitHub Compare API to get only the files that were added, modified, or removed since the last scan
-4. Generates merfolk entries for only the changed files
+4. Generates Faerie entries for only the changed files
 5. Merges new nodes and connections into the existing diagram without duplicating existing elements
 6. Processes only the new section to create additional 3D objects
 
 **Automatic staleness check on open:** when a space connected to a GitHub repo is opened, the client compares the repo's latest commit SHA against the space's stored diagram SHA (one API call). If they differ, a background rescan runs automatically — existing objects keep their positions, and new/changed objects are merged into the diagram in place. Duplicate triggers are collapsed: the backend returns the already-running scan job when one exists for the space.
 
-### How LLMs Use the Merfolk File to Gain Codebase-Wide Context
+### How LLMs Use the Faerie File to Gain Codebase-Wide Context
 
-The Merfolk markdown is the single artifact that gives LLM copilots and agents a compact, navigable mental model of the **entire repository** — not just the file the user is looking at. It is treated as a *map*, while the actual source text lives in a separate layer.
+The Faerie markdown is the single artifact that gives LLM copilots and agents a compact, navigable mental model of the **entire repository** — not just the file the user is looking at. It is treated as a *map*, while the actual source text lives in a separate layer.
 
 #### 1. It is a self-describing architecture map
 
 For every element the scanner extracts, the file lists a node (`{Component: Name}`, `[Function: Name]`, `[[Store: Name]]`, `((Service: Name))`, `[Hook: Name]`, `<Library: Name>`) plus machine-readable properties, and an edge (`-->`, `-.->`, `..>`, `*-->`, `==`) with a human-readable label for each relationship:
 
-```merfolk
+```faerie
 App{Component: App} {
   codeFilePath: "src/App.jsx"
   startLine: 1
@@ -113,13 +113,13 @@ Three properties are what make the map *actionable* for an LLM:
 The agent never has to discover the codebase from scratch. When the repo is scanned, the backend stores the markdown in cloud object storage, mirrors it to IndexedDB as a `merfolk:diagram` entry, and keeps a URL on the space record. At chat time the system prompt carries summaries derived from that map:
 
 - **REPOSITORY MAP** — a pre-loaded block built from the hydrated graph and the scan's symbol index: `COMPONENT INDEX` (component → file), `GRAPH SUMMARY` (node counts, roots, top connections), `FILE TREE`, `SYMBOL INDEX` (file → exports/functions/CSS classes/HTML elements), and `IMPORT GRAPH`.
-- **MERFOLK DIAGRAM EXCERPT** — the `architecture-map` skill injects the first ~3,000 characters of the raw diagram straight into the prompt so the model sees the real topology and syntax.
-- **ARCHITECTURAL COMMUNITIES** — cluster summaries produced by running graph clustering over the Merfolk graph, so the LLM can reason about subsystems (auth, billing, rendering, …) instead of individual files.
-- **MERFOLK DIAGRAM SYNTAX REFERENCE** — the plan/code-gen system prompt includes the grammar itself, so the LLM can author or modify the map (rendering new nodes/edges into the 3D scene) as part of an answer.
+- **FAERIE DIAGRAM EXCERPT** — the `architecture-map` skill injects the first ~3,000 characters of the raw diagram straight into the prompt so the model sees the real topology and syntax.
+- **ARCHITECTURAL COMMUNITIES** — cluster summaries produced by running graph clustering over the Faerie graph, so the LLM can reason about subsystems (auth, billing, rendering, …) instead of individual files.
+- **FAERIE DIAGRAM SYNTAX REFERENCE** — the plan/code-gen system prompt includes the grammar itself, so the LLM can author or modify the map (rendering new nodes/edges into the 3D scene) as part of an answer.
 
 #### 3. The map routes the agent to the *exact* source line
 
-The map avoids dumping the whole corpus into the prompt. Instead, graph/community tools answer structural questions from the hydrated Merfolk graph and hand the agent a precise pointer:
+The map avoids dumping the whole corpus into the prompt. Instead, graph/community tools answer structural questions from the hydrated Faerie graph and hand the agent a precise pointer:
 
 - `getNodeInfo`, `getDependencies`, `findPath`, `getNeighborhood`, `searchNodes` resolve each node to its `merfolkData.codeFilePath` and reply with `→ Use read_file("<path>") to see the full content.`
 - `searchCommunities` / `getCommunityInfo` return subsystem summaries from community detection.
@@ -130,12 +130,12 @@ So an agent answering "why does checkout still charge tax after the coupon is ap
 
 | | Architecture map | Source text |
 |---|---|---|
-| Artifact | Generated Merfolk markdown + hydrated graph | `repoFileContents` and ContentStore `repo:<path>` entries |
+| Artifact | Generated Faerie markdown + hydrated graph | `repoFileContents` and ContentStore `repo:<path>` entries |
 | Stored as | Cloud object storage URL, `merfolk:diagram` in IndexedDB, `diagramStore.graphs` in memory | IndexedDB snapshots / content-store chunks |
 | Role | "What exists, where it lives, what it connects to" — navigation, layout, subsystem boundaries | Exact code — edit targets, imports, implementation details |
-| Injected via | REPOSITORY MAP, `MERFOLK DIAGRAM (excerpt)`, graph/community tools | `read_file`, `quick_look`, `search_code`, `grep` tool results |
+| Injected via | REPOSITORY MAP, `FAERIE DIAGRAM (excerpt)`, graph/community tools | `read_file`, `quick_look`, `search_code`, `grep` tool results |
 
-Because the Merfolk file carries per-symbol `codeFilePath` + `startLine`/`endLine`, the two layers stay linked: an LLM can jump from any node in the architectural map straight to the precise lines of real source, then zoom back out to the map for the next hop, keeping full-codebase awareness inside a small, focused prompt.
+Because the Faerie file carries per-symbol `codeFilePath` + `startLine`/`endLine`, the two layers stay linked: an LLM can jump from any node in the architectural map straight to the precise lines of real source, then zoom back out to the map for the next hop, keeping full-codebase awareness inside a small, focused prompt.
 
 ## Performance Optimisations
 
@@ -156,7 +156,7 @@ All CPU-intensive work is offloaded to dedicated Web Workers communicating via C
 
 | Worker | Responsibility |
 |---|---|
-| `markdownLayoutWorker` | Merfolk parsing, hierarchy building, node positioning, collision resolution |
+| `markdownLayoutWorker` | Faerie parsing, hierarchy building, node positioning, collision resolution |
 | `pathfindingWorker` | Connection path computation, line–object intersection testing, curved-path generation |
 | `spatialIndexWorker` | LOD distance queries, frustum culling of connections, spatial containment checks |
 | `textAtlasWorker` | Text rendering into OffscreenCanvas atlas pages |
@@ -185,5 +185,5 @@ Two spatial systems work together:
 - **Backend**: Firebase (Firestore, Auth, Storage, Realtime Database, Cloud Functions)
 - **Build**: Vite
 - **AST Parsing**: Babel with JSX/TypeScript plugins
-- **Merfolk Parsing**: vendored parser in `src/lib/3d-ast/` (sourced from [ma-cook/3DAST](https://github.com/ma-cook/3DAST), MIT)
+- **Faerie Parsing**: vendored parser in `src/lib/3d-ast/` (sourced from [ma-cook/3DAST](https://github.com/ma-cook/3DAST), MIT)
 - **Worker Communication**: Comlink

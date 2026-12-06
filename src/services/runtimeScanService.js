@@ -59,7 +59,7 @@ export const generateMerfolkFromRuntimeTrace = (traceData, url) => {
   } = traceData;
 
   const lines = [];
-  lines.push('```merfolk');
+  lines.push('```faerie');
   lines.push(`%% Runtime Analysis: ${url}`);
   lines.push(`%% Framework: ${framework}`);
   lines.push('');
@@ -183,7 +183,7 @@ export const scanWebsiteAndGenerateDiagram = async (
 
   const { markdown, metadata } = result;
   if (!markdown) {
-    throw new Error('Scan API returned no Merfolk markdown');
+    throw new Error('Scan API returned no Faerie markdown');
   }
 
   if (onProgress) onProgress(75, 'Analyzing traces...');
@@ -219,7 +219,7 @@ export const scanWebsiteAndGenerateDiagram = async (
   );
 
   if (!response.success) {
-    throw new Error('Diagram generated but no 3D objects were created. Check Merfolk syntax.');
+    throw new Error('Diagram generated but no 3D objects were created. Check Faerie syntax.');
   }
 
   if (onProgress) onProgress(100, 'Complete');

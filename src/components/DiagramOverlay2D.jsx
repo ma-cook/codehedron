@@ -533,7 +533,7 @@ function DiagramOverlay2D() {
           No diagram data available.
         </div>
         <div style={{ fontSize: '13px', color: '#999' }}>
-          Scan a GitHub repository or upload a Merfolk markdown file first.
+          Scan a GitHub repository or upload a Faerie markdown file first.
         </div>
         <button onClick={handleBackTo3D} style={backButtonStyle}>
           Back to 3D

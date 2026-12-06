@@ -134,7 +134,7 @@ export function initializeDefaultSkills(repoContext) {
     }),
     new Skill({
       name: 'architecture-map',
-      description: 'Get the full architecture map of the scanned repository: component → file index, dependency graph summary, the raw Merfolk diagram, and detected architectural communities',
+      description: 'Get the full architecture map of the scanned repository: component → file index, dependency graph summary, the raw Faerie diagram, and detected architectural communities',
       buildInstructions: () => {
         const parts = [];
         const compIdx = buildComponentIndex(useObjectsStore.getState().objects);
@@ -148,7 +148,7 @@ export function initializeDefaultSkills(repoContext) {
           if (entry) {
             const fullText = joinChunks(entry.chunks);
             const excerpt = fullText.length > 3000 ? fullText.slice(0, 3000) + '\n... (diagram truncated)' : fullText;
-            parts.push(`MERFOLK DIAGRAM (excerpt):\n${excerpt}`);
+            parts.push(`FAERIE DIAGRAM (excerpt):\n${excerpt}`);
           }
         } catch {
           /* ignore */

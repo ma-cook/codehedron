@@ -82,8 +82,8 @@ const ACTION_BUTTONS = [
   ['☰ Workflow', 'Open LLM task tickets and workflow controls.'],
   ['☑ Plan', 'Open the LLM task plan.'],
   ['◇ Templates', 'Create repeated object templates. Choose object type, count, spacing, shape, and orientation.'],
-  ['⤓', 'Download the generated Merfolk diagram markdown.'],
-  ['M', 'Upload a .md or .markdown file containing Merfolk diagrams.'],
+  ['⤓', 'Download the generated Faerie diagram markdown.'],
+  ['M', 'Upload a .md or .markdown file containing Faerie diagrams.'],
   ['⊞', 'Upload a .csv file to create a 3D data visualisation.'],
   ['Object search', 'Search objects in the space and jump the camera to a result.'],
 ];
@@ -169,7 +169,7 @@ const FaqPage = ({ onClose }) => (
           </p>
           <KeyTable rows={TOOL_BUTTONS} />
           <p>
-            Octahedrons are produced by scans and Merfolk Markdown imports. They
+            Octahedrons are produced by scans and Faerie Markdown imports. They
             use the same menu as cubes and tetrahedrons, so the solid-object
             instructions below apply to all of them.
           </p>

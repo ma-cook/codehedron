@@ -27,7 +27,11 @@ const MERFOLK_NODE_RE = /^[A-Za-z0-9_/.-]+[[{(<~]/;
 const MERFOLK_EDGE_RE = /^\s*(\S+)\s*(-->|-\.->|---|==>|==|\*-->|\.\.>|<--)\s*(\S+)/;
 
 function countMerfolk(markdown) {
-  const body = markdown.match(/```merfolk\n([\s\S]*?)```/)?.[1] || markdown;
+  // ```faerie (new) or ```merfolk (legacy) diagram blocks; optional title
+  // may follow the fence language.
+  const body =
+    markdown.match(/```(?:faerie|merfolk)[^\n]*\n([\s\S]*?)```/)?.[1] ||
+    markdown;
   const lines = body.split('\n');
 
   let nodes = 0;

@@ -14,7 +14,10 @@
  */
 export const extractMerfolkNodeIds = (markdown) => {
   const nodeIds = new Set();
-  const content = markdown.match(/```merfolk\n([\s\S]*?)```/)?.[1] || markdown;
+  // ```faerie (new) or ```merfolk (legacy) diagram blocks; optional title
+  // may follow the fence language.
+  const content =
+    markdown.match(/```(?:faerie|merfolk)[^\n]*\n([\s\S]*?)```/)?.[1] || markdown;
   // Match lines starting with a word-char identifier followed by a bracket type
   const nodePattern = /^(\w+)(?:\{|\[\[|\[|\(\(|<)/gm;
   let match;
@@ -84,8 +87,11 @@ export const deduplicateMerfolkNodes = (content) => {
  * @returns {string} - Merged merfolk markdown (single code block)
  */
 export const mergeMerfolkMarkdown = (existingMarkdown, newMarkdown) => {
+  // Accept both fences (optional title) on input; merged output is emitted
+  // as ```faerie.
   const extractContent = (md) =>
-    md.match(/```merfolk\n([\s\S]*?)```/)?.[1]?.trimEnd() || md.trimEnd();
+    md.match(/```(?:faerie|merfolk)[^\n]*\n([\s\S]*?)```/)?.[1]?.trimEnd() ||
+    md.trimEnd();
 
   const existingContent = extractContent(existingMarkdown);
   const newRawContent = extractContent(newMarkdown);
@@ -100,8 +106,8 @@ export const mergeMerfolkMarkdown = (existingMarkdown, newMarkdown) => {
   // Only append if there is actual new content after filtering
   const trimmed = filteredNew.replace(/^[\s%]*$/gm, '').trim();
   if (!trimmed) {
-    return `\`\`\`merfolk\n${cleanExisting}\n\`\`\`\n`;
+    return `\`\`\`faerie\n${cleanExisting}\n\`\`\`\n`;
   }
 
-  return `\`\`\`merfolk\n${cleanExisting}\n\n%% === Rescan Additions ===\n${filteredNew}\n\`\`\`\n`;
+  return `\`\`\`faerie\n${cleanExisting}\n\n%% === Rescan Additions ===\n${filteredNew}\n\`\`\`\n`;
 };

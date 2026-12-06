@@ -15,7 +15,9 @@ export const connectionMethods = {
   parseFlowPaths(content) {
     const connectionTags = new Map();
 
-    const blockRegex = /```merfolk\n([\s\S]*?)```/g;
+    // ```faerie (new) or ```merfolk (legacy) diagram blocks; optional title
+    // may follow the fence language.
+    const blockRegex = /```(?:faerie|merfolk)[^\n]*\n([\s\S]*?)```/g;
     const merfolkChunks = [];
     let blockMatch;
     while ((blockMatch = blockRegex.exec(content)) !== null) {

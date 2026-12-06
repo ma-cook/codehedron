@@ -701,7 +701,7 @@ export const scanRepositoryAndGenerateDiagram = async (
     if (onProgress) onProgress(90, 'Finalizing diagram...');
 
     if (!result.success) {
-      throw new Error('Diagram generated but no 3D objects were created. Check Merfolk syntax.');
+      throw new Error('Diagram generated but no 3D objects were created. Check Faerie syntax.');
     }
     
     if (onProgress) onProgress(100, 'Complete!');

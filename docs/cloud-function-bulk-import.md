@@ -2,7 +2,7 @@
 
 ## Problem
 
-Importing 357 Merfolk connection lines was taking 2-3 hours due to Firebase client SDK WebChannel limitations:
+Importing 357 Faerie connection lines was taking 2-3 hours due to Firebase client SDK WebChannel limitations:
 
 - WebChannel Write streams crashing with 400 Bad Request errors
 - Each connection taking 45-195 seconds to save
@@ -128,7 +128,7 @@ firebase deploy --only functions:bulkImport
 
 ## Testing
 
-1. Import a Merfolk markdown diagram with 357 connections
+1. Import a Faerie markdown diagram with 357 connections
 2. Monitor console for Cloud Function logs
 3. Verify all connections save in <60 seconds
 4. Check Firebase console for connection data

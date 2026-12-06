@@ -1,31 +1,31 @@
-# Merfolk Markdown Syntax Guide
+# Faerie Markdown Syntax Guide
 
 ## Purpose
 
-Merfolk is a 3D relational diagram language used to represent codebase architecture. Merfolk markdown files are parsed by the 3D AST generator and rendered as interactive 3D diagrams in Hoverchart. This guide covers the full syntax specification.
+Faerie (formerly Merfolk) is a 3D relational diagram language used to represent codebase architecture. Faerie markdown files are parsed by the 3D AST generator and rendered as interactive 3D diagrams in Hoverchart. This guide covers the full syntax specification.
 
-Merfolk is embedded inside markdown files within ` ```merfolk ` fenced code blocks. A diagram title can optionally be added after the fence: ` ```merfolk "Title" `.
+Faerie is embedded inside markdown files within ` ```faerie ` fenced code blocks. A diagram title can optionally be added after the fence: ` ```faerie "Title" `. The legacy ` ```merfolk ` fence is still accepted by the runtime.
 
 ---
 
 
 ## Diagram Declaration
 
-Optionally declare a diagram with a title at the top of the Merfolk block:
+Optionally declare a diagram with a title at the top of the Faerie block:
 
-```merfolk
+```faerie
 graph3d "My Application Architecture"
 ```
 
 or equivalently:
 
-```merfolk
+```faerie
 ast3d "My Application Architecture"
 ```
 
 You can also use standalone `title:` and `description:` lines:
 
-```merfolk
+```faerie
 title: "My Application Architecture"
 description: "Full system overview including services and data stores"
 ```
@@ -36,7 +36,7 @@ description: "Full system overview including services and data stores"
 
 Two comment styles are supported:
 
-```merfolk
+```faerie
 %% This is a comment or section header
 // This is also a comment
 ```
@@ -93,7 +93,7 @@ Node IDs may contain: `A-Z`, `a-z`, `0-9`, `_`, `/`, `.`, `-`
 
 The `@` character is **reserved** as the face separator and cannot appear in node IDs. The scanner replaces leading `@` with `_` for npm scoped packages (e.g. `@scope/package` → `_scope/package`).
 
-```merfolk
+```faerie
 %% Package-style IDs
 firebase-admin/app[Function: init]
 eslint-plugin-react[Library: React Plugin]
@@ -121,7 +121,7 @@ _scope/package[Function: handler]
 
 Any connection token can be decorated with an optional `<` prefix (draws an arrowhead at the **source** end) and/or `>` suffix (draws an arrowhead at the **target** end):
 
-```merfolk
+```faerie
 A <-- B      %% arrowhead pointing INTO A (source end)
 A <--> B     %% arrowheads at both ends
 B ---> A     %% plain arrow (equivalent to -->)
@@ -133,13 +133,13 @@ Guided (curved) connection tokens default to `arrowEnd = true`; headless and blo
 
 Two label syntaxes are supported:
 
-**Colon style (Merfolk-native):**
-```merfolk
+**Colon style (Faerie-native):**
+```faerie
 App --> DataService : "uses"
 ```
 
 **Pipe style (Mermaid-compatible):**
-```merfolk
+```faerie
 App -->|"uses"| DataService
 ```
 
@@ -151,7 +151,7 @@ Labels are displayed on the 3D connection lines in the rendered diagram.
 
 Connect to a specific face of a 3D object using the `@face` suffix on the node ID:
 
-```merfolk
+```faerie
 A@front --> B@back : "direct connection"
 C@top --> D@bottom : "vertical flow"
 ```
@@ -172,14 +172,14 @@ Attach inline properties after the node declaration, or use a multi-line propert
 
 ### Inline Properties
 
-```merfolk
+```faerie
 App{Component: Main Application} {color: "blue", scale: "2,1,1"}
 DataService[Function: Data Processing] {color: "#4CAF50"}
 ```
 
 ### Multi-Line Property Blocks
 
-```merfolk
+```faerie
 UserService{Component: User Service}
 {
   codeFilePath: "src/services/userService.ts"
@@ -190,7 +190,7 @@ UserService{Component: User Service}
 
 Property values support strings, numbers, and arrays:
 
-```merfolk
+```faerie
 NodeA[Function: Handler]
 {
   color: "#4CAF50"
@@ -221,7 +221,7 @@ Flow paths let you define and trace complete data paths that span multiple nodes
 
 Define a named, multi-hop data path in a single line. This auto-creates tagged connections between each adjacent pair of nodes:
 
-```merfolk
+```faerie
 flowpath "userDataFlow" : A --> B --> C --> D
 ```
 
@@ -229,7 +229,7 @@ This creates 3 connections (A→B, B→C, C→D), all tagged with the `userDataF
 
 Full syntax options:
 
-```merfolk
+```faerie
 %% Basic flow path
 flowpath "name" : NodeA --> NodeB --> NodeC
 
@@ -246,7 +246,7 @@ If a `flowpath` references a connection that already exists between two adjacent
 
 Tag individual connections with one or more flow path names using `#`:
 
-```merfolk
+```faerie
 A --> B : "payload" #userDataFlow
 B --> C #userDataFlow #auditTrail
 C --> D #auditTrail
@@ -258,7 +258,7 @@ This is useful when you want to manually compose flow paths from existing connec
 
 You can freely mix `flowpath` directives with `#tag` connections:
 
-```merfolk
+```faerie
 %% Nodes
 UI{Component: User Interface}
 API[Function: API Handler]
@@ -283,7 +283,7 @@ flowpath "cachedRead" : UI --> API --> Cache --> DB
 
 The parser automatically nests functions inside their connected components based on connection relationships:
 
-```merfolk
+```faerie
 %% Functions connected to a component are automatically nested inside it
 UserService{Component: User Service}
 validateUser[Function: User Validation]
@@ -310,11 +310,11 @@ The renderer automatically groups root nodes by type into labeled containers: **
 
 ## LLM Indexing & Consumption
 
-Beyond authoring, Hoverchart indexes the Merfolk file and its parts so the LLM in Space Chat can reason about the architecture. This section documents how the diagram is stored, retrieved, and surfaced.
+Beyond authoring, Hoverchart indexes the Faerie file and its parts so the LLM in Space Chat can reason about the architecture. This section documents how the diagram is stored, retrieved, and surfaced.
 
 ### The Diagram Entry
 
-The full Merfolk markdown is indexed as a single ContentStore entry under the id `merfolk:diagram` (contentStoreWorker.js). It is:
+The full Faerie markdown is indexed as a single ContentStore entry under the id `merfolk:diagram` (contentStoreWorker.js). It is:
 
 - Tagged `architecture`, `merfolk`, `diagram`
 - Chunked at **3000 characters with a 300-character overlap** (the repo-file chunk config) and keyword-indexed in the ContentStore's inverted index
@@ -322,7 +322,7 @@ The full Merfolk markdown is indexed as a single ContentStore entry under the id
 
 ### Hidden From `search_code`
 
-Because the entry's id uses the `merfolk:` prefix (not `repo:`), the `search_code` / `grep` tools do **not** scan it — raw Merfolk markdown is intentionally kept out of search results. The LLM accesses the diagram only through dedicated mechanisms, not free-text search.
+Because the entry's id uses the `merfolk:` prefix (not `repo:`), the `search_code` / `grep` tools do **not** scan it — raw Faerie markdown is intentionally kept out of search results. The LLM accesses the diagram only through dedicated mechanisms, not free-text search.
 
 ### Per-Node Scene Indexing
 
@@ -359,7 +359,7 @@ The `merfolk:diagram` entry is repopulated from the freshly generated markdown o
 
 Membership inside a parent node can be declared explicitly with the `in` keyword. The parent must be a component-style (container) node:
 
-```merfolk
+```faerie
 B{Component: Checkout Flow}
 S[Service: Payment] in <B>
 T[Function: validateCart] in <B>
@@ -382,7 +382,7 @@ Explicit `in` membership **overrides** automatic nesting from connection inferen
 
 A boundary draws a translucent container around its members:
 
-```merfolk
+```faerie
 {Boundary: PCI-DSS Zone}
 Payment[Service: Payment Gateway] in <PCI-DSS Zone>
 Refund[Function: Refund Handler] in <PCI-DSS Zone>
@@ -394,7 +394,7 @@ The boundary label doubles as the node id. Use it in `in <...>` membership and c
 
 A junction is a small marker node used to visualize routing, merge, or branch points in a flow:
 
-```merfolk
+```faerie
 junction J1
 Router --> J1 : "dispatch"
 J1 --> ServiceA
@@ -411,7 +411,7 @@ Junctions render as small cubes and are excluded from container type-grouping.
 
 Snap nodes onto a shared line. `align row A B C` places A, B, C on the same horizontal line (shared Y); `align column D E F` places D, E, F on the same vertical line (shared X). Positions within the row/column keep their existing relative spacing:
 
-```merfolk
+```faerie
 align row B U
 align column A E
 ```
@@ -420,7 +420,7 @@ align column A E
 
 Apply visual properties to a list of node ids *or type keywords* (matched by type — e.g. every `Service`). Supported properties: `color`, `opacity`, `scale`:
 
-```merfolk
+```faerie
 style Service, Datapath { color: "#FF9800" }
 style S3 { color: "#4CAF50", opacity: 0.9, scale: "1.5,1.5,1.5" }
 ```
@@ -429,7 +429,7 @@ style S3 { color: "#4CAF50", opacity: 0.9, scale: "1.5,1.5,1.5" }
 
 Style every connection of a given connection *type keyword*:
 
-```merfolk
+```faerie
 relstyle dataflow { color: "#00BCD4", lineStyle: "dashed" }
 ```
 
@@ -439,7 +439,7 @@ Supported properties: `color` (arrowheads follow the connection color), `opacity
 
 ## Complete Example
 
-```merfolk
+```faerie
 graph3d "E-Commerce Platform"
 
 %% Components (Dodecahedrons — can become containers for functions)
@@ -532,4 +532,4 @@ EmailService
 
 ## Deliverable
 
-- Provide a `.md` file containing the Merfolk syntax inside a ` ```merfolk ` fenced code block for the 3D diagram.
+- Provide a `.md` file containing the Faerie syntax inside a ` ```faerie ` fenced code block for the 3D diagram.

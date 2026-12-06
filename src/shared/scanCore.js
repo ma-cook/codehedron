@@ -3698,7 +3698,7 @@ const pkgContent = await options.fetchFile('package.json');
     });
 
     // Debug: log the generated Merfolk markdown so we can diagnose parse issues
-    console.log(`📝 Generated Merfolk markdown (${merfolkResult.length} chars):\n${merfolkResult.substring(0, 3000)}`);
+    console.log(`📝 Generated Faerie markdown (${merfolkResult.length} chars):\n${merfolkResult.substring(0, 3000)}`);
     if (merfolkResult.length > 3000) console.log(`   ... (${merfolkResult.length - 3000} more chars)`);
 
     // Build formatted content index string for the system prompt
@@ -3748,7 +3748,7 @@ const pkgContent = await options.fetchFile('package.json');
 
     return { markdown: merfolkResult, contentIndex, fileSizes, importGraph, fileIndexByPath, importIndexByFile, repoFileContents };
   } catch (error) {
-    console.error('Error generating Merfolk from repository:', error);
+    console.error('Error generating Faerie from repository:', error);
     throw error;
   }
 };
@@ -5343,5 +5343,5 @@ export const generateMerfolkMarkdown = ({
   }
 
   // Wrap the entire diagram in Merfolk code blocks
-  return `\`\`\`merfolk\n${markdown}\`\`\`\n`;
+  return `\`\`\`faerie\n${markdown}\`\`\`\n`;
 };

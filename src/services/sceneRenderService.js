@@ -30,7 +30,7 @@ export async function renderMerfolkMarkdownToScene(markdown, spaceId, user) {
   }
 
   const normalized = blocks
-    .map((block) => '```merfolk\n' + block + '\n```')
+    .map((block) => '```faerie\n' + block + '\n```')
     .join('\n\n');
 
   // Anchor the layout at the existing diagram (centroid of already-created
