@@ -3,6 +3,7 @@ import React, {
   useEffect,
   useCallback,
   useMemo,
+  useRef,
 } from 'react';
 import LandingScene from './LandingScene';
 import useSceneStore from '../stores/sceneStore';
@@ -15,8 +16,10 @@ import { CreateSpacePopup } from './components/CreateSpacePopup';
 import { ShareSpacePopup } from './components/ShareSpacePopup';
 import { SpacesTable } from './components/SpacesTable';
 import TopBar from '../components/TopBar';
-import { LandingPage } from './components/LandingPage';
+import { LandingPage, LandingFeatures } from './components/LandingPage';
+import LandingFaerie from './components/LandingFaerie';
 import FaqPage from './components/FaqPage';
+import { useLandingThemeVars } from './landingTheme';
 import { OrganizationManager } from './components/OrganizationManager';
 import { AdminDashboard } from './components/AdminDashboard';
 import { FeedbackPanel } from './components/FeedbackPanel';
@@ -31,6 +34,21 @@ import {
 import { useWindowSize } from './hooks/useWindowSize';
 import './LandingApp.css';
 import '../components/TopBar.css';
+
+/**
+ * Doc-page wrapper for the Features / Faerie / FAQ views: supplies the shared
+ * --lp-* landing theme variables and the same landing-page scroll chrome the
+ * hero uses, so every doc page reads as an in-flow landing view. The key
+ * forces a fresh scroll position when switching between doc pages.
+ */
+function LandingDocView({ view, children }) {
+  const themeVars = useLandingThemeVars();
+  return (
+    <div className="landing-page" style={themeVars} key={view}>
+      <div className="landing-inner">{children}</div>
+    </div>
+  );
+}
 
 function LandingApp({ onOpenSpace, onTryWithoutAccount }) {
   const [_backgroundColor] = useState('white');
@@ -78,9 +96,11 @@ function LandingApp({ onOpenSpace, onTryWithoutAccount }) {
   const [showAdminDashboard, setShowAdminDashboard] = useState(false);
   const [showFeedback, setShowFeedback] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
-  // Pre-login landing inner view: 'home' (hero) or 'features'.
+  // Landing inner view: 'home' (hero / dashboard), or one of the doc pages
+  // ('features' | 'faerie' | 'faq'). Available to signed-in and anonymous
+  // users alike; the top-bar buttons navigate between them in both
+  // directions, and the CODEHEDRON wordmark returns to 'home'.
   const [landingView, setLandingView] = useState('home');
-  const [showFaq, setShowFaq] = useState(false);
   const [pendingInvites, setPendingInvites] = useState([]);
 
   const isOrgAdmin =
@@ -91,11 +111,13 @@ function LandingApp({ onOpenSpace, onTryWithoutAccount }) {
     initializeAuth();
   }, [initializeAuth]);
 
-  // The Features page only exists pre-login; drop back to the hero once a user
-  // is present so a later sign-out doesn't restore the features view.
+  // Only a sign-out drops the user back to the hero. Auth refreshes (token
+  // renewals, admin re-verification) must not yank a signed-in user off a
+  // doc page they are reading.
+  const prevUserRef = useRef(null);
   useEffect(() => {
-    if (user) setLandingView('home');
-    setShowFaq(false);
+    if (prevUserRef.current && !user) setLandingView('home');
+    prevUserRef.current = user || null;
   }, [user]);
 
   // NOTE: must stay declared ABOVE the effect that lists it as a dependency.
@@ -511,14 +533,15 @@ function LandingApp({ onOpenSpace, onTryWithoutAccount }) {
         onLogout={handleLogout}
         onOpenOrgManager={() => setShowOrgManager(true)}
         onOpenAdmin={() => setShowAdminDashboard(true)}
-        onOpenFeatures={!user ? () => setLandingView('features') : undefined}
-        onOpenFaq={() => setShowFaq(true)}
+        onOpenFeatures={() => setLandingView('features')}
+        onOpenFaq={() => setLandingView('faq')}
+        onOpenFaerie={() => setLandingView('faerie')}
+        onBrandClick={landingView !== 'home' ? () => setLandingView('home') : undefined}
+        activeLandingView={landingView}
         isAdmin={isAppAdmin || isOrgAdmin}
         organizationName={userOrganizations[0]?.name || null}
         pendingInviteCount={pendingInvites.length}
       />
-
-      {showFaq && <FaqPage onClose={() => setShowFaq(false)} />}
 
       <div className={`sidebar-menu ${menuOpen ? 'open' : ''}`}>
         <div className="menu-content">
@@ -541,7 +564,7 @@ function LandingApp({ onOpenSpace, onTryWithoutAccount }) {
         </div>
       </div>
 
-      {user && (
+      {user && landingView === 'home' && (
         <>
           <div
             style={{
@@ -604,13 +627,29 @@ function LandingApp({ onOpenSpace, onTryWithoutAccount }) {
         </>
       )}
 
-      {!user && (
+      {!user && landingView === 'home' && (
         <LandingPage
-          view={landingView}
-          onBack={() => setLandingView('home')}
           onRegister={handleLogin}
           onTryWithoutAccount={onTryWithoutAccount}
         />
+      )}
+
+      {landingView !== 'home' && (
+        <LandingDocView view={landingView}>
+          {landingView === 'features' && (
+            <LandingFeatures
+              onBack={() => setLandingView('home')}
+              onRegister={!user ? handleLogin : undefined}
+              onTryWithoutAccount={!user ? onTryWithoutAccount : undefined}
+            />
+          )}
+          {landingView === 'faerie' && (
+            <LandingFaerie onBack={() => setLandingView('home')} />
+          )}
+          {landingView === 'faq' && (
+            <FaqPage onClose={() => setLandingView('home')} />
+          )}
+        </LandingDocView>
       )}
     </div>
   );

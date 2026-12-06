@@ -1,0 +1,100 @@
+/* ---------------------------------------------------------------------------
+ * CoachMark — onboarding bubble styles.
+ *
+ * Two placements are used by the first-login walkthrough:
+ *   .coach-mark--right        — floats right of the anchor (AI button)
+ *   .coach-mark--bottom-left  — floats below the anchor's right edge
+ *                               (GitHub button inside the chat header)
+ * The bubble mirrors the existing .chat-tooltip / .login-tooltip look (dark
+ * panel, light text) with the brand-orange accent for border + arrow.
+ * ------------------------------------------------------------------------ */
+
+.coach-mark {
+  position: absolute;
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  max-width: 240px;
+  padding: 10px 12px;
+  background: #1c2230;
+  color: #e6e9f0;
+  border: 1px solid #cc8500;
+  border-radius: 10px;
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.45);
+  font-size: 12.5px;
+  line-height: 1.45;
+  z-index: 1200;
+  animation: coach-mark-in 0.18s ease-out;
+}
+
+@keyframes coach-mark-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+.coach-mark-text {
+  flex: 1;
+}
+
+.coach-mark-close {
+  flex: none;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  font-size: 11px;
+  line-height: 1;
+  color: #9aa3b5;
+  background: none;
+  border: 0;
+  border-radius: 4px;
+  cursor: pointer;
+}
+
+.coach-mark-close:hover {
+  color: #fff;
+  background: #2a2f3d;
+}
+
+/* Arrow: a rotated square sharing the bubble's border + fill. */
+.coach-mark-arrow {
+  position: absolute;
+  width: 10px;
+  height: 10px;
+  background: #1c2230;
+  border: 1px solid #cc8500;
+}
+
+/* --- placement: right of the anchor, arrow pointing left ------------------- */
+
+.coach-mark--right {
+  left: calc(100% + 14px);
+  top: 50%;
+  transform: translateY(-50%);
+}
+
+.coach-mark--right .coach-mark-arrow {
+  left: -6px;
+  top: 50%;
+  transform: translateY(-50%) rotate(45deg);
+  border-right: 0;
+  border-top: 0;
+}
+
+/* --- placement: below the anchor's right edge, arrow pointing up ----------- */
+
+.coach-mark--bottom-left {
+  top: calc(100% + 12px);
+  right: -6px;
+}
+
+.coach-mark--bottom-left .coach-mark-arrow {
+  top: -6px;
+  right: 16px;
+  transform: rotate(45deg);
+  border-left: 0;
+  border-bottom: 0;
+}

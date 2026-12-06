@@ -136,11 +136,16 @@ const FaqPage = ({ onClose }) => (
           in the top bar whether you are signed in or browsing anonymously.
         </p>
       </div>
-      <button type="button" className="faq-back" onClick={onClose}>
-        ← Back
-      </button>
+      {onClose && (
+        <button type="button" className="faq-back" onClick={onClose}>
+          ← Back
+        </button>
+      )}
     </header>
 
+    {/* The nav lives in its own container (faq-layout) — the page container
+        does not wrap it, and the FAQ sections render outside the layout as a
+        sibling column. */}
     <div className="faq-layout">
       <nav className="faq-nav" aria-label="FAQ sections">
         {NAV_ITEMS.map((item) => (
@@ -149,8 +154,9 @@ const FaqPage = ({ onClose }) => (
           </a>
         ))}
       </nav>
+    </div>
 
-      <div className="faq-content">
+    <div className="faq-content">
         <Section id="getting-started" title="Getting started">
           <p>
             Use Register to create an account, or Try Without Account to open a
@@ -294,7 +300,6 @@ const FaqPage = ({ onClose }) => (
           </p>
         </Section>
       </div>
-    </div>
   </div>
 );
 

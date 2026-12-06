@@ -9,7 +9,7 @@ Faerie (formerly Merfolk) is a 3D relational diagram language used to represent 
 - **Name:** "Merfolk" has been renamed to **Faerie**. Some code identifiers/storage keys still use `merfolk` for backward/runtime compatibility.
 - **Fence (current runtime):** parser/scanner/layout workers match fenced code blocks starting with ```faerie (optional title: ```faerie "Title"). The legacy ```merfolk fence is still accepted so previously saved markdown keeps parsing.
 - **Scanner output:** repository/runtime scan output is emitted as a ```faerie code block.
-- **Diagram storage/index key (current runtime):** the full diagram is stored/indexed as `merfolk:diagram` (tagged `architecture`, `merfolk`, `diagram`).
+- **Diagram storage/index key (current runtime):** the full diagram is stored/indexed as `faerie:diagram` (tagged `architecture`, `faerie`, `diagram`).
 - **Dedicated extractor:** `src/services/merfolkExtractor.js` extracts ```faerie and legacy ```merfolk blocks from text.
 
 ## Current capabilities (runtime)
@@ -19,8 +19,8 @@ Faerie (formerly Merfolk) is a 3D relational diagram language used to represent 
 - **Layout/render pipeline:** `MarkdownDiagramService` parses diagrams, computes layout (worker when available, main-thread fallback), creates/updates 3D objects, creates connections, hydrates `diagramStore` for the 2D view, and persists connections/objects (`src/services/markdownDiagram/*`).
 - **2D/3D cross-reference:** diagram store keeps graphs, hierarchy, connection tags, and node-to-object ID map; 2D node/edge types include merfolk/merfolkContainer renderers.
 - **Rescan merge:** `mergeMerfolkMarkdown` dedupes existing node IDs, filters duplicate new nodes, and appends only new additions under a `%% === Rescan Additions ===` section (`src/shared/merfolkMerge.js`).
-- **Content indexing for LLM:** full diagram is upserted into ContentStore as `merfolk:diagram` (chunked/indexed) and scene nodes as `scene:<nodeId>` entries (`src/workers/contentStoreWorker.js`).
-- **LLM retrieval:** `architecture-map` skill reads `merfolk:diagram` (truncated excerpt injected into prompt context); chat/scan flows can wrap/ingest merfolk blocks.
+- **Content indexing for LLM:** full diagram is upserted into ContentStore as `faerie:diagram` (chunked/indexed) and scene nodes as `scene:<nodeId>` entries (`src/workers/contentStoreWorker.js`).
+- **LLM retrieval:** `architecture-map` skill reads `faerie:diagram` (truncated excerpt injected into prompt context); chat/scan flows can wrap/ingest merfolk blocks.
 
 ---
 
@@ -329,9 +329,9 @@ Beyond authoring, Hoverchart/CodeHedron indexes the Faerie diagram and its parts
 
 ### The Diagram Entry
 
-The full diagram markdown is indexed as a single ContentStore entry under the id `merfolk:diagram` (contentStoreWorker.js). It is:
+The full diagram markdown is indexed as a single ContentStore entry under the id `faerie:diagram` (contentStoreWorker.js). It is:
 
-- Tagged `architecture`, `merfolk`, `diagram`
+- Tagged `architecture`, `faerie`, `diagram`
 - Chunked at **3000 characters with a 300-character overlap** (the repo-file chunk config) and keyword-indexed in the ContentStore's inverted index
 - **Persisted to IndexedDB**, so it survives a page refresh and can be re-read on demand
 
@@ -353,7 +353,7 @@ plus any inline code attached to the node. Each entry is tagged with its own nod
 
 The primary way the LLM reads the diagram is by activating the `architecture-map` skill. When invoked, it:
 
-1. Fetches the `merfolk:diagram` entry from the ContentStore
+1. Fetches the `faerie:diagram` entry from the ContentStore
 2. Reconstructs the exact original text via `joinChunks` (overlapping boundaries are removed so the text is byte-identical)
 3. Injects an **excerpt capped at 3000 characters** into the system prompt, truncated with `... (diagram truncated)` for larger diagrams
 
@@ -361,7 +361,7 @@ This is presented alongside the component→file index, dependency graph summary
 
 ### When It's Refreshed
 
-The `merfolk:diagram` entry is repopulated from the freshly generated markdown on **every scan** via `populateContentStoreWorker(diagramMarkdown)` — so after a rescan or runtime scan, the LLM sees the current architecture, not a stale copy.
+The `faerie:diagram` entry is repopulated from the freshly generated markdown on **every scan** via `populateContentStoreWorker(diagramMarkdown)` — so after a rescan or runtime scan, the LLM sees the current architecture, not a stale copy.
 
 ### Authoring Implications
 

@@ -16,6 +16,7 @@ import { saveRepoFileContents, saveSpaceMeta, loadSpaceMeta, removeSpaceMeta } f
 import { saveDiagramDigest, rehydrateFromDigest } from '../services/graphPersistence';
 import { renderMerfolkMarkdownToScene } from '../services/sceneRenderService';
 import { safeSetItem, safeGetItem, safeRemoveItem } from '../utils/safeLocalStorage';
+import CoachMark from './onboarding/CoachMark';
 import { clearAllObjectCaches, cleanupSpatialObjectSubscriptions, deleteAllCellsInSpace } from '../services/spatialObjectsService';
 import { api } from '../api-client';
 import { confirmDialog, notify, dismissToast } from '../stores/dialogStore';
@@ -84,6 +85,30 @@ function isArchivedWindowConfigured(windowId) {
 function isPrimaryWindowConfigured() {
   const llm = useLlmStore.getState();
   return !!(llm.providerId && llm.apiKey && llm.selectedModel);
+}
+
+// Per-user "seen" flags for the first-login onboarding coach marks
+// (one impression each, per browser). Scoped by uid so multiple accounts
+// on one machine each get their own walkthrough.
+const aiCoachFlagKey = (uid) => `hoverchart:onboarding:${uid || 'anon'}:ai-tip`;
+const githubCoachFlagKey = (uid) => `hoverchart:onboarding:${uid || 'anon'}:github-tip`;
+
+// True when the flag is set. Storage failures count as "seen" so a broken
+// quota can never trap the user in a repeating popup.
+function coachFlagSeen(key) {
+  try {
+    return safeGetItem(key) === '1';
+  } catch {
+    return true;
+  }
+}
+
+function markCoachFlag(key) {
+  try {
+    safeSetItem(key, '1');
+  } catch {
+    /* ignore */
+  }
 }
 
 const ChatWindowInstance = memo(({ windowId = 0, ...props }) => {
@@ -540,6 +565,11 @@ const UIOverlay = ({
   const [loginTooltipVisible, setLoginTooltipVisible] = useState(false);
   const [chatTooltipVisible, setChatTooltipVisible] = useState(false);
   const [chatLaunchRequest, setChatLaunchRequest] = useState(null);
+  // First-login onboarding coach marks: one beside the Chat & AI button on
+  // first space access, one beside the chat's GitHub button on first chat
+  // open. "Seen" flags are per-user localStorage (one impression each).
+  const [aiCoachVisible, setAiCoachVisible] = useState(false);
+  const [githubCoachVisible, setGithubCoachVisible] = useState(false);
   const chatLocked = !user;
 
   // Remember that this user has logged in so the first-visit login tooltip
@@ -560,6 +590,38 @@ const UIOverlay = ({
       setLoginTooltipVisible(false);
     }
   }, [trialMode, user]);
+
+  // Onboarding coach mark #1: beside the Chat & AI button on a user's first
+  // space access after login. One impression — the flag is written the moment
+  // the popup shows.
+  useEffect(() => {
+    if (!user || !currentSpaceId) {
+      setAiCoachVisible(false);
+      return undefined;
+    }
+    if (!coachFlagSeen(aiCoachFlagKey(user.uid))) {
+      markCoachFlag(aiCoachFlagKey(user.uid));
+      setAiCoachVisible(true);
+    }
+    return undefined;
+  }, [user, currentSpaceId]);
+
+  // Onboarding coach mark #2: beside the GitHub button when the user first
+  // opens the chat after the walkthrough started. Hides mark #1 (they found
+  // the button) and stamps the AI flag too, so a user who dove straight into
+  // chat is never shown the first popup retroactively.
+  useEffect(() => {
+    if (!user || !chatOpen) return undefined;
+    setAiCoachVisible(false);
+    if (!coachFlagSeen(aiCoachFlagKey(user.uid))) {
+      markCoachFlag(aiCoachFlagKey(user.uid));
+    }
+    if (!coachFlagSeen(githubCoachFlagKey(user.uid))) {
+      markCoachFlag(githubCoachFlagKey(user.uid));
+      setGithubCoachVisible(true);
+    }
+    return undefined;
+  }, [user, chatOpen]);
   const [chatWindows, setChatWindows] = useState([]);
   const nextChatWindowIdRef = useRef(1);
 
@@ -768,6 +830,10 @@ const UIOverlay = ({
       id: (prev?.id || 0) + 1,
     }));
   }, [currentSpaceId, chatLocked]);
+
+  // Stable dismiss callback for the GitHub coach mark (ChatWindowInstance is
+  // memoized — an inline arrow would break memoization every render).
+  const handleGithubCoachDismiss = useCallback(() => setGithubCoachVisible(false), []);
 
   // Dedicated group chat window: a singleton per space, toggled from its own
   // launcher button beneath Chat & AI. Kept fully separate from the AI chat
@@ -1947,6 +2013,7 @@ const UIOverlay = ({
                     setChatTooltipVisible((v) => !v);
                     return;
                   }
+                  setAiCoachVisible(false);
                   if (chatOpen || chatWindows.length > 0) {
                     handleToggleAllChats();
                   } else {
@@ -1961,6 +2028,13 @@ const UIOverlay = ({
               >
                 ✦
               </button>
+              {aiCoachVisible && !chatLocked && (
+                <CoachMark
+                  placement="right"
+                  text="Click here to access scan & AI tools"
+                  onDismiss={() => setAiCoachVisible(false)}
+                />
+              )}
             </div>
             <div
               className="chat-tooltip-row"
@@ -1999,7 +2073,7 @@ const UIOverlay = ({
           per-space localStorage on mount only, so switching spaces must
           remount the chat or the previous space's history persists and the
           debounced persist effects write it into the new space's keys. */}
-      {!trialMode && <ChatWindowInstance key={currentSpaceId ? `primary-${currentSpaceId}` : 'primary-no-space'} windowId={0} spaceId={currentSpaceId} user={user} isOpen={chatOpen} onClose={handleClosePrimaryChat} onCreateObject={onCreateObject} onDiagramGenerated={handleChatDiagramGenerated} onAddChat={chatWindowDispatch.add.get(0)} onCreatePlan={chatWindowDispatch.plan.get(0)} launchRequest={chatLaunchRequest} />}
+      {!trialMode && <ChatWindowInstance key={currentSpaceId ? `primary-${currentSpaceId}` : 'primary-no-space'} windowId={0} spaceId={currentSpaceId} user={user} isOpen={chatOpen} onClose={handleClosePrimaryChat} onCreateObject={onCreateObject} onDiagramGenerated={handleChatDiagramGenerated} onAddChat={chatWindowDispatch.add.get(0)} onCreatePlan={chatWindowDispatch.plan.get(0)} launchRequest={chatLaunchRequest} githubCoachVisible={githubCoachVisible} onGithubCoachDismiss={handleGithubCoachDismiss} />}
 
       {/* Extra chat windows - each is an independent LLM chat */}
       {!trialMode && chatWindows.map((id) => (

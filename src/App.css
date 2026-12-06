@@ -1534,6 +1534,14 @@ body {
   gap: 4px;
 }
 
+/* Wrapper for the GitHub button + its onboarding coach mark. Inline-flex so
+   the header-actions layout is unchanged when the coach mark is absent. */
+.space-chat-github-anchor {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+
 .space-chat-expand {
   background: none;
   border: none;

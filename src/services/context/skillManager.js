@@ -144,7 +144,7 @@ export function initializeDefaultSkills(repoContext) {
         const communities = buildCommunitySection();
         parts.push(`ARCHITECTURAL COMMUNITIES:\n${communities}`);
         try {
-          const entry = getContentStore().getEntry('merfolk:diagram');
+          const entry = getContentStore().getEntry('faerie:diagram');
           if (entry) {
             const fullText = joinChunks(entry.chunks);
             const excerpt = fullText.length > 3000 ? fullText.slice(0, 3000) + '\n... (diagram truncated)' : fullText;

@@ -119,15 +119,15 @@ const workerApi = {
       }
     }
 
-    // --- Merfolk diagram markdown (survives refresh via IndexedDB, is never
+    // --- Faerie diagram markdown (survives refresh via IndexedDB, is never
     //     surfaced by search_code because it doesn't use the "repo:" prefix) ---
     if (!_processedDiagram && diagramMarkdown) {
       _processedDiagram = true;
-      store.upsert('merfolk:diagram', ContentCategory.REPO_FILE, diagramMarkdown, {
-        sourcePath: 'merfolk:diagram',
-        tags: ['architecture', 'merfolk', 'diagram'],
+      store.upsert('faerie:diagram', ContentCategory.REPO_FILE, diagramMarkdown, {
+        sourcePath: 'faerie:diagram',
+        tags: ['architecture', 'faerie', 'diagram'],
       });
-      newEntryIds.add('merfolk:diagram');
+      newEntryIds.add('faerie:diagram');
     }
 
     // --- Scene objects ---

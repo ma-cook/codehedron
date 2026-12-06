@@ -85,6 +85,9 @@ const TopBar = ({
   onOpenAdmin,
   onOpenFeatures,
   onOpenFaq,
+  onOpenFaerie,
+  onBrandClick,
+  activeLandingView,
   isAdmin,
   organizationName: organizationNameProp,
   pendingInviteCount,
@@ -256,9 +259,13 @@ const TopBar = ({
   // decision — the server is the actual authority.
   const showAdminEntry = Boolean(isAdmin) && !user?.isGuest && typeof onOpenAdmin === 'function';
 
-  // "Features" entry point sits next to the brand, logged-out landing only.
+  // "Features" entry point sits next to the brand — available to signed-in and
+  // anonymous visitors alike (the doc pages are no longer pre-login only).
   const showFeaturesEntry =
-    view === 'landing' && !user && typeof onOpenFeatures === 'function';
+    view === 'landing' && typeof onOpenFeatures === 'function';
+
+  const showFaerieEntry =
+    view === 'landing' && typeof onOpenFaerie === 'function';
 
   const showFaqEntry =
     view === 'landing' && typeof onOpenFaq === 'function';
@@ -274,22 +281,44 @@ const TopBar = ({
         >
           ☰
         </button>
-        <div className="top-bar-brand" aria-label="CodeHedron">
-          CODE<span className="brand-accent">HEDRON</span>
-        </div>
+        {typeof onBrandClick === 'function' ? (
+          <button
+            type="button"
+            className="top-bar-brand top-bar-brand-button"
+            onClick={onBrandClick}
+            aria-label="CodeHedron"
+            title="Back to the main page"
+          >
+            CODE<span className="brand-accent">HEDRON</span>
+          </button>
+        ) : (
+          <div className="top-bar-brand" aria-label="CodeHedron">
+            CODE<span className="brand-accent">HEDRON</span>
+          </div>
+        )}
         {showFeaturesEntry && (
           <button
             type="button"
-            className="top-bar-features"
+            className={`top-bar-features${activeLandingView === 'features' ? ' active' : ''}`}
             onClick={onOpenFeatures}
           >
             Features
           </button>
         )}
+        {showFaerieEntry && (
+          <button
+            type="button"
+            className={`top-bar-features top-bar-faerie${activeLandingView === 'faerie' ? ' active' : ''}`}
+            onClick={onOpenFaerie}
+            title="Faerie diagram syntax guide"
+          >
+            Faerie
+          </button>
+        )}
         {showFaqEntry && (
           <button
             type="button"
-            className="top-bar-features top-bar-faq"
+            className={`top-bar-features top-bar-faq${activeLandingView === 'faq' ? ' active' : ''}`}
             onClick={onOpenFaq}
           >
             FAQ

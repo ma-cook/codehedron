@@ -379,14 +379,14 @@ export async function finalizeContentStore() {
 
 /**
  * Populate the ContentStore with the repo corpus, scene objects, plan context
- * and the Merfolk diagram markdown. All chunking/keyword-indexing happens in
+ * and the Faerie diagram markdown. All chunking/keyword-indexing happens in
  * contentStoreWorker; repo files are sent in small batches so no single Comlink
  * structured clone blocks the main thread, and each batch is merged back
  * incrementally. Safe to call fire-and-forget after a scan.
  *
- * The Merfolk markdown is indexed under "merfolk:diagram" so it survives a page
+ * The Faerie markdown is indexed under "faerie:diagram" so it survives a page
  * refresh (IndexedDB) and can be re-read on demand by the architecture-map
- * skill. The "merfolk:" prefix keeps search_code (which only scans "repo:" ids)
+ * skill. The "faerie:" prefix keeps search_code (which only scans "repo:" ids)
  * from surfacing raw markdown in results.
  */
 export async function populateContentStoreWorker(repoFileContents = null, diagramMarkdown = null) {
@@ -463,11 +463,11 @@ async function populateContentStoreWorkerInner(repoFileContents, diagramMarkdown
 
   // When the caller doesn't supply the diagram markdown (plan/code chat
   // repopulation, post-merge repo refresh), re-index the existing entry so
-  // chats keep their merfolk diagram context without waiting for a full scan.
+  // chats keep their Faerie diagram context without waiting for a full scan.
   let effectiveDiagramMarkdown = diagramMarkdown || null;
   if (!effectiveDiagramMarkdown) {
     try {
-      const existingDiagram = store.getEntry('merfolk:diagram');
+      const existingDiagram = store.getEntry('faerie:diagram');
       if (existingDiagram) {
         effectiveDiagramMarkdown = joinChunks(existingDiagram.chunks);
       }

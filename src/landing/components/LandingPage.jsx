@@ -1,9 +1,5 @@
-import React, { useEffect, useRef } from 'react';
-import useThemeStore from '../../stores/themeStore';
-
-const BRAND = '#cc8500';
-const BRAND_DARK = '#8a5a00';
-const INK = '#0d0d0f';
+import React, { useRef } from 'react';
+import { useLandingThemeVars } from '../landingTheme';
 
 const HERO_BULLETS = [
   'Auto-scan any GitHub repository into a 3D map',
@@ -189,7 +185,7 @@ const FEATURES = [
   },
 ];
 
-function Bullet({ children }) {
+export function Bullet({ children }) {
   return (
     <li className="landing-bullet">
       <span aria-hidden className="landing-bullet-dot" />
@@ -212,21 +208,25 @@ function FeatureTransform() {
   );
 }
 
-function LandingFeatures({ onBack, onRegister, onTryWithoutAccount }) {
+export function LandingFeatures({ onBack, onRegister, onTryWithoutAccount }) {
   return (
     <div className="features-page">
       <header className="features-header">
-        <button type="button" className="features-back" onClick={onBack}>
-          ← Back
-        </button>
-        <h1 className="features-title">
-          Features that turn code into{' '}
-          <span className="landing-gradient-text">a map you can walk through</span>
-        </h1>
-        <p className="features-intro">
-          From a GitHub URL to an explorable 3D architecture, with an AI that
-          reads the same map you do. Here is everything a visitor gets.
-        </p>
+        <div className="features-header-copy">
+          <h1 className="features-title">
+            Features that turn code into{' '}
+            <span className="landing-gradient-text">a map you can walk through</span>
+          </h1>
+          <p className="features-intro">
+            From a GitHub URL to an explorable 3D architecture, with an AI that
+            reads the same map you do. Here is everything a visitor gets.
+          </p>
+        </div>
+        {onBack && (
+          <button type="button" className="features-back" onClick={onBack}>
+            ← Back
+          </button>
+        )}
       </header>
 
       <div className="features-grid">
@@ -248,81 +248,40 @@ function LandingFeatures({ onBack, onRegister, onTryWithoutAccount }) {
         ))}
       </div>
 
-      <section className="features-cta">
-        <h2 className="features-cta-title">Ready to see your code in 3D?</h2>
-        <div className="hero-cta-row">
-          <button
-            type="button"
-            onClick={onRegister}
-            className="welcome-btn-primary hero-cta-primary"
-          >
-            Register
-          </button>
-          <button
-            type="button"
-            onClick={onTryWithoutAccount}
-            className="welcome-btn-secondary hero-cta-secondary"
-          >
-            Try Without Account
-          </button>
-        </div>
-      </section>
+      {onRegister && (
+        <section className="features-cta">
+          <h2 className="features-cta-title">Ready to see your code in 3D?</h2>
+          <div className="hero-cta-row">
+            <button
+              type="button"
+              onClick={onRegister}
+              className="welcome-btn-primary hero-cta-primary"
+            >
+              Register
+            </button>
+            {onTryWithoutAccount && (
+              <button
+                type="button"
+                onClick={onTryWithoutAccount}
+                className="welcome-btn-secondary hero-cta-secondary"
+              >
+                Try Without Account
+              </button>
+            )}
+          </div>
+        </section>
+      )}
     </div>
   );
 }
 
-export const LandingPage = React.memo(({ view = 'home', onBack, onRegister, onTryWithoutAccount }) => {
-  const isDark = useThemeStore((s) => s.mode) === 'dark';
+export const LandingPage = React.memo(({ onRegister, onTryWithoutAccount }) => {
   const scrollRef = useRef(null);
-
-  // Reset the scroll position when switching between the hero and features view.
-  useEffect(() => {
-    if (scrollRef.current) scrollRef.current.scrollTop = 0;
-  }, [view]);
-
-  const palette = isDark
-    ? {
-        ink: '#f4f4f5',
-        body: '#c8c8cc',
-        muted: '#9a9aa2',
-        border: 'rgba(255, 255, 255, 0.16)',
-        hoverBg: 'rgba(255, 255, 255, 0.06)',
-        eyebrowText: '#ffb733',
-        textShadow: '0 1px 2px rgba(0, 0, 0, 0.6)',
-      }
-    : {
-        ink: INK,
-        body: '#4a4a52',
-        muted: '#6b6b75',
-        border: 'rgba(13, 13, 15, 0.14)',
-        hoverBg: 'rgba(13, 13, 15, 0.04)',
-        eyebrowText: BRAND_DARK,
-        textShadow: '0 1px 2px rgba(255, 255, 255, 0.7)',
-      };
-
-  const themeVars = {
-    '--lp-ink': palette.ink,
-    '--lp-body': palette.body,
-    '--lp-muted': palette.muted,
-    '--lp-border': palette.border,
-    '--lp-hover-bg': palette.hoverBg,
-    '--lp-eyebrow-text': palette.eyebrowText,
-    '--lp-brand': BRAND,
-    '--lp-brand-dark': BRAND_DARK,
-    '--lp-text-shadow': palette.textShadow,
-  };
+  const themeVars = useLandingThemeVars();
 
   return (
     <div className="landing-page" style={themeVars} ref={scrollRef}>
       <div className="landing-inner">
-        {view === 'features' ? (
-          <LandingFeatures
-            onBack={onBack}
-            onRegister={onRegister}
-            onTryWithoutAccount={onTryWithoutAccount}
-          />
-        ) : (
-          <>
         <section className="hero" aria-labelledby="landing-hero-title">
           <div className="hero-copy">
             <h1 id="landing-hero-title" className="hero-title">
@@ -390,8 +349,6 @@ export const LandingPage = React.memo(({ view = 'home', onBack, onRegister, onTr
             </div>
           ))}
         </section>
-          </>
-        )}
       </div>
     </div>
   );

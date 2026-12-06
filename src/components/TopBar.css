@@ -116,7 +116,28 @@
   color: #cc8500;
 }
 
-/* "Features" entry point next to the wordmark (logged-out landing only) */
+/* Clickable wordmark (landing view): "CODEHEDRON" returns to the main page.
+   Renders with the same typography as the inert wordmark it replaces. */
+.top-bar-brand.top-bar-brand-button {
+  display: inline-flex;
+  align-items: center;
+  height: 28px;
+  background: transparent;
+  border: none;
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+.top-bar-brand.top-bar-brand-button:hover .brand-accent {
+  text-shadow: 0 0 14px rgba(204, 133, 0, 0.65);
+}
+
+.top-bar-brand.top-bar-brand-button:focus-visible {
+  outline: 2px solid #ffb733;
+  outline-offset: 2px;
+}
+
+/* "Features" / "Faerie" / "FAQ" entry points next to the wordmark */
 .top-bar-features,
 .top-bar-faq {
   height: 28px;
@@ -150,6 +171,25 @@
 .top-bar-faq {
   color: #ffb733;
   border-color: rgba(204, 133, 0, 0.55);
+}
+
+/* Faerie syntax-guide entry */
+.top-bar-faerie {
+  color: #b39ddb;
+  border-color: rgba(179, 157, 219, 0.45);
+}
+
+.top-bar-faerie:hover {
+  border-color: rgba(179, 157, 219, 0.7);
+}
+
+/* The doc page currently shown: subtle underline marker on its button. */
+.top-bar-features.active,
+.top-bar-faerie.active,
+.top-bar-faq.active {
+  border-color: rgba(255, 255, 255, 0.4);
+  background: rgba(255, 255, 255, 0.14);
+  box-shadow: inset 0 -2px 0 0 currentColor;
 }
 
 /* Generic top-bar button — reused for all action icons */

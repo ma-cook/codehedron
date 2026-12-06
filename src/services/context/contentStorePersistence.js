@@ -201,6 +201,26 @@ export async function loadContentStore() {
         entries.set(id, entry);
       }
     }
+
+    // Key rename (merfolk → faerie): the runtime now reads/writes the diagram
+    // entry as "faerie:diagram". Browsers with a persisted legacy
+    // "merfolk:diagram" entry get it renamed here — in memory, plus a durable
+    // IndexedDB swap (put the renamed row, delete the old key) so the
+    // migration survives the next reload. Best-effort: a failed swap just
+    // means the next scan repopulates the new key anyway.
+    const legacyDiagramRow = rows.find((row) => row?.id === 'merfolk:diagram');
+    if (legacyDiagramRow && !entries.has('faerie:diagram')) {
+      const { id: _legacyId, ...legacyEntry } = legacyDiagramRow;
+      entries.delete('merfolk:diagram');
+      entries.set('faerie:diagram', legacyEntry);
+      txBatch(STORE_ENTRIES, [
+        ['put', 'entry:faerie:diagram', { ...legacyDiagramRow, id: 'faerie:diagram' }],
+        ['delete', 'entry:merfolk:diagram'],
+      ]).catch((err) => {
+        console.warn('[contentStorePersistence] faerie:diagram re-key swap failed:', err.message);
+      });
+    }
+
     if (entries.size === 0) return null;
     const invertedIndex = new Map();
     let totalChunks = 0;

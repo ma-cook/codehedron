@@ -519,7 +519,7 @@
   color: var(--lp-ink);
 }
 
-/* ---- Features page (pre-login) ---- */
+/* ---- Features page ---- */
 
 .features-page {
   display: flex;
@@ -527,15 +527,20 @@
   gap: clamp(20px, 3vh, 34px);
 }
 
+/* Header row: the title block on the left, the back button on the right. */
 .features-header {
   display: flex;
-  flex-direction: column;
   align-items: flex-start;
+  justify-content: space-between;
+  gap: 24px;
+}
+
+.features-header-copy {
+  min-width: 0;
 }
 
 .features-back {
-  align-self: flex-start;
-  margin-bottom: 16px;
+  flex-shrink: 0;
   padding: 8px 14px;
   border-radius: 2px;
   border: 1px solid var(--lp-border);
@@ -763,4 +768,179 @@
   .audience-card {
     padding: 14px 16px;
   }
+}
+
+/* ---- Landing top bar: spread the buttons out (space view keeps its compact
+   gaps — these overrides are scoped to the landing view only) ---- */
+
+.landing-view .top-bar {
+  gap: 24px;
+}
+
+.landing-view .top-bar-section {
+  gap: 14px;
+}
+
+@media (max-width: 720px) {
+  .landing-view .top-bar {
+    gap: 10px;
+  }
+  .landing-view .top-bar-section {
+    gap: 10px;
+  }
+}
+
+/* Features / Faerie headers stack the back button below the title on narrow
+   screens (the right-aligned row is for wider viewports). */
+@media (max-width: 768px) {
+  .features-header {
+    flex-direction: column-reverse;
+    align-items: stretch;
+  }
+  .features-back,
+  .features-header .features-back {
+    align-self: flex-end;
+    margin-top: 4px;
+  }
+}
+
+/* ---- Faerie syntax guide page (features-styled reference doc) ---- */
+
+.faerie-doc .faerie-eyebrow {
+  margin: 0 0 8px;
+  color: var(--lp-eyebrow-text);
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+}
+
+.faerie-doc .faerie-callout {
+  padding: 14px 18px;
+  border: 1px solid rgba(204, 133, 0, 0.4);
+  border-left: 4px solid var(--lp-brand);
+  border-radius: 10px;
+  background: var(--lp-hover-bg);
+  color: var(--lp-body);
+  font-size: 14px;
+  line-height: 1.65;
+}
+
+.faerie-doc .faerie-section {
+  min-width: 0;
+  padding: 20px 22px;
+  border: 1px solid var(--lp-border);
+  border-radius: 14px;
+}
+
+.faerie-doc .faerie-section + .faerie-section {
+  margin-top: 0;
+}
+
+.faerie-doc .faerie-section h2 {
+  margin: 0 0 12px;
+  font-size: 18px;
+  font-weight: 800;
+  line-height: 1.3;
+  color: var(--lp-ink);
+}
+
+.faerie-doc .faerie-section h3 {
+  margin: 18px 0 8px;
+  font-size: 15px;
+  font-weight: 700;
+  color: var(--lp-ink);
+}
+
+.faerie-doc .faerie-section p {
+  margin: 0 0 12px;
+  font-size: 14px;
+  line-height: 1.65;
+  color: var(--lp-body);
+}
+
+.faerie-doc .faerie-section .feature-list {
+  gap: 4px;
+  margin: 0 0 12px;
+}
+
+.faerie-doc code {
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--lp-hover-bg);
+  border: 1px solid var(--lp-border);
+  font-family: 'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace;
+  font-size: 0.92em;
+  color: var(--lp-ink);
+}
+
+.faerie-doc .faerie-code {
+  margin: 0 0 14px;
+  padding: 14px 16px;
+  overflow-x: auto;
+  border: 1px solid var(--lp-border);
+  border-radius: 10px;
+  background: var(--lp-hover-bg);
+}
+
+.faerie-doc .faerie-code code {
+  padding: 0;
+  border: none;
+  background: transparent;
+  font-family: 'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace;
+  font-size: 12.5px;
+  line-height: 1.6;
+  color: var(--lp-ink);
+  white-space: pre;
+}
+
+.faerie-doc .faerie-table-wrap {
+  width: 100%;
+  margin: 12px 0 16px;
+  overflow-x: auto;
+  border: 1px solid var(--lp-border);
+  border-radius: 10px;
+}
+
+.faerie-doc .faerie-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+  line-height: 1.55;
+}
+
+.faerie-doc .faerie-table th,
+.faerie-doc .faerie-table td {
+  padding: 9px 12px;
+  text-align: left;
+  vertical-align: top;
+  border-bottom: 1px solid var(--lp-border);
+}
+
+.faerie-doc .faerie-table th {
+  background: var(--lp-hover-bg);
+  color: var(--lp-ink);
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.faerie-doc .faerie-table td {
+  color: var(--lp-body);
+}
+
+.faerie-doc .faerie-table td.faerie-code-cell {
+  color: var(--lp-ink);
+  font-family: 'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace;
+  font-size: 12.5px;
+  white-space: nowrap;
+}
+
+.faerie-doc .faerie-table td.faerie-code-cell code {
+  padding: 0;
+  border: none;
+  background: transparent;
+}
+
+.faerie-doc .faerie-table tbody tr:last-child td {
+  border-bottom: none;
 }
