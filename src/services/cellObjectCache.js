@@ -111,3 +111,20 @@ export function clearAllCellCaches() {
   pendingCellObjects.clear();
   allCellObjects.clear();
 }
+
+/**
+ * Clear both cache tiers for one space only (prefix match on
+ * `${spaceId}::`, mirroring hasAnyPendingObjects' key pattern). Used by
+ * bulk delete: the "persistent fallback" tier must not re-hydrate deleted
+ * objects when the spatial system re-initializes after a wipe.
+ */
+export function clearCellCachesForSpace(spaceId) {
+  if (!spaceId) return;
+  const prefix = `${spaceId}::`;
+  for (const key of pendingCellObjects.keys()) {
+    if (key.startsWith(prefix)) pendingCellObjects.delete(key);
+  }
+  for (const key of allCellObjects.keys()) {
+    if (key.startsWith(prefix)) allCellObjects.delete(key);
+  }
+}

@@ -18,6 +18,7 @@ import { renderMerfolkMarkdownToScene } from '../services/sceneRenderService';
 import { safeSetItem, safeGetItem, safeRemoveItem } from '../utils/safeLocalStorage';
 import CoachMark from './onboarding/CoachMark';
 import { clearAllObjectCaches, cleanupSpatialObjectSubscriptions, deleteAllCellsInSpace } from '../services/spatialObjectsService';
+import { clearCellCachesForSpace } from '../services/cellObjectCache';
 import { api } from '../api-client';
 import { confirmDialog, notify, dismissToast } from '../stores/dialogStore';
 import * as THREE from 'three';
@@ -1426,6 +1427,10 @@ const UIOverlay = ({
     let clearingToastId = null;
     try {
       clearAllObjectCaches();
+      // The cell-object cache is the "persistent fallback" hydration source
+      // (cellObjectCache) — it must die with the wipe or the spatial
+      // re-initialization below would resurrect the deleted objects.
+      clearCellCachesForSpace(currentSpaceId);
       resetObjects();
       resetConnections();
 
@@ -1442,6 +1447,9 @@ const UIOverlay = ({
       await deleteAllCellsInSpace(user.uid, currentSpaceId);
 
       clearAllObjectCaches();
+      // Second sweep: covers anything cached into the space's keys while the
+      // deletion request was in flight.
+      clearCellCachesForSpace(currentSpaceId);
       resetObjects();
       resetConnections();
       const finalLoadedCellIds = Array.from(
@@ -1468,12 +1476,21 @@ const UIOverlay = ({
         duration: 6000,
       });
     } finally {
-      window._bulkDeleteInProgress = null;
-      setIsDeleting(false);
-      if (clearingToastId) dismissToast(clearingToastId);
-      useSpatialManagerStore
-        .getState()
-        .initializeSpatialSystem(user, currentSpaceId, window.cameraRef);
+      // Re-initialize the spatial system BEFORE disarming the bulk-delete
+      // guard: the guards in spatialManagerStore / App / spatialObjectsService
+      // all key on window._bulkDeleteInProgress and must stay armed while the
+      // cells reload, or stale caches could re-hydrate deleted objects.
+      try {
+        await useSpatialManagerStore
+          .getState()
+          .initializeSpatialSystem(user, currentSpaceId, window.cameraRef);
+      } catch (reinitError) {
+        console.error('Spatial re-initialization failed after delete-all:', reinitError);
+      } finally {
+        window._bulkDeleteInProgress = null;
+        setIsDeleting(false);
+        if (clearingToastId) dismissToast(clearingToastId);
+      }
     }
   }, [user, currentSpaceId, resetObjects, resetConnections, storeGeneratedMarkdown]);
 
