@@ -16,6 +16,8 @@ import {
   DEFAULT_SPHERE_SIZE,
   BASE_DODECAHEDRON_RADIUS,
   JUNCTION_MARKER_SCALE,
+  GROUP_NODE_MIN_GAP,
+  GROUP_NODE_GAP_FACTOR,
 } from './constants.js';
 
 export const positionMethods = {
@@ -1242,42 +1244,113 @@ export const positionMethods = {
     }
 
     // ── 3. Layout helpers ─────────────────────────────────────────────────
-    const calculateGroupSpacing = (nodes) => {
-      let maxScale = 1;
-      nodes.forEach((nodeId) => {
-        const scale = nodeScales.get(nodeId);
-        if (scale) {
-          const nodeScale = Math.max(...scale);
-          maxScale = Math.max(maxScale, nodeScale);
-        }
+
+    // Rendered half-size of a grouped node: components follow the
+    // dodecahedron radius convention (scale × 10), everything else the cube
+    // convention (scale × 5).
+    const groupNodeHalfSize = (nodeId) => {
+      const scale = nodeScales.get(nodeId) || [1, 1, 1];
+      const node = graphNodes.get(nodeId);
+      const nType = node ? (node.type || '').toLowerCase().trim() : '';
+      return nType === NODE_TYPE_COMPONENT
+        ? Math.max(...scale) * 10
+        : Math.max(...scale) * 5;
+    };
+
+    // Edge-to-edge gap between two neighbouring group members. Mirrors the
+    // size-aware packing already used by the root grid and the component
+    // sibling formula: small leaf cubes pack tightly (their half-sizes are
+    // tiny) while large parents keep wide clearance because their own
+    // half-sizes dominate the stride.
+    const groupGapBetween = (halfA, halfB) =>
+      Math.max(GROUP_NODE_MIN_GAP, (halfA + halfB) * GROUP_NODE_GAP_FACTOR);
+
+    /**
+     * Compute the packed grid layout for one group.
+     *
+     * Keeps the square row-major grid shape (ceil(√n) columns, same node
+     * ordering as the previous uniform grid) but replaces the single
+     * group-wide stride with per-column/per-row extents: adjacent columns
+     * are separated by `colHalf[c-1] + colHalf[c] + gap`, so every member's
+     * centre distance reflects its own rendered size instead of the largest
+     * member's.
+     *
+     * Returns per-node [x, z] offsets relative to the group's centre point
+     * (the block is centred on the origin, matching the previous behaviour
+     * where the offset argument is the group's centre, not its corner) plus
+     * the block's width/depth.
+     */
+    const computeGroupGridLayout = (nodes) => {
+      if (nodes.length === 0) {
+        return { gridSize: 0, numRows: 0, offsets: [], width: 0, depth: 0 };
+      }
+      const gridSize = Math.ceil(Math.sqrt(nodes.length));
+      const numRows = Math.ceil(nodes.length / gridSize);
+      const half = nodes.map(groupNodeHalfSize);
+
+      // Largest half-extent per column (drives x strides) and per row
+      // (drives z strides).
+      const colHalf = new Array(gridSize).fill(0);
+      const rowHalf = new Array(numRows).fill(0);
+      nodes.forEach((_, index) => {
+        const row = Math.floor(index / gridSize);
+        const col = index % gridSize;
+        if (half[index] > colHalf[col]) colHalf[col] = half[index];
+        if (half[index] > rowHalf[row]) rowHalf[row] = half[index];
       });
-      const nodeHalfSize = maxScale * 5;
-      const gap = 80;
-      return Math.max(100, nodeHalfSize * 2 + gap);
+
+      // Cumulative centre offsets: column c's centre sits colHalf[c-1] +
+      // gap + colHalf[c] to the right of column c-1's centre (same for rows).
+      const colX = [];
+      for (let c = 0; c < gridSize; c++) {
+        colX.push(
+          c === 0
+            ? 0
+            : colX[c - 1] +
+                colHalf[c - 1] +
+                colHalf[c] +
+                groupGapBetween(colHalf[c - 1], colHalf[c])
+        );
+      }
+      const rowZ = [];
+      for (let r = 0; r < numRows; r++) {
+        rowZ.push(
+          r === 0
+            ? 0
+            : rowZ[r - 1] +
+                rowHalf[r - 1] +
+                rowHalf[r] +
+                groupGapBetween(rowHalf[r - 1], rowHalf[r])
+        );
+      }
+
+      // Centre the block: its bbox spans [colX[0] - colHalf[0], colX[last] +
+      // colHalf[last]] (same for rows).
+      const width = colX[gridSize - 1] + colHalf[gridSize - 1] + colHalf[0];
+      const depth = rowZ[numRows - 1] + rowHalf[numRows - 1] + rowHalf[0];
+      const centerX = (colX[gridSize - 1] + colHalf[gridSize - 1] - colHalf[0]) / 2;
+      const centerZ = (rowZ[numRows - 1] + rowHalf[numRows - 1] - rowHalf[0]) / 2;
+
+      const offsets = nodes.map((_, index) => {
+        const row = Math.floor(index / gridSize);
+        const col = index % gridSize;
+        return [colX[col] - centerX, rowZ[row] - centerZ];
+      });
+      return { gridSize, numRows, offsets, width, depth };
     };
 
     const calculateGroupBounds = (nodes) => {
       if (nodes.length === 0) return { width: 0, height: 0, depth: 0 };
 
-      const nodeSpacing = calculateGroupSpacing(nodes);
-      const gridSize = Math.ceil(Math.sqrt(nodes.length));
+      const offsets = computeGroupGridLayout(nodes).offsets;
 
       let minX = Infinity, maxX = -Infinity;
       let minY = Infinity, maxY = -Infinity;
       let minZ = Infinity, maxZ = -Infinity;
 
       nodes.forEach((nodeId, index) => {
-        const row = Math.floor(index / gridSize);
-        const col = index % gridSize;
-        const x = col * nodeSpacing;
-        const z = row * nodeSpacing;
-
-        const scale = nodeScales.get(nodeId) || [1, 1, 1];
-        const node = graphNodes.get(nodeId);
-        const nType = node ? (node.type || '').toLowerCase().trim() : '';
-        const nodeHalfSize = nType === NODE_TYPE_COMPONENT
-          ? Math.max(...scale) * 10
-          : Math.max(...scale) * 5;
+        const [x, z] = offsets[index];
+        const nodeHalfSize = groupNodeHalfSize(nodeId);
 
         minX = Math.min(minX, x - nodeHalfSize);
         maxX = Math.max(maxX, x + nodeHalfSize);
@@ -1297,24 +1370,14 @@ export const positionMethods = {
 
     const positionGroup = (nodes, xOffset, yOffset, zOffset) => {
       if (nodes.length === 0) return;
-      const nodeSpacing = calculateGroupSpacing(nodes);
-      const gridSize = Math.ceil(Math.sqrt(nodes.length));
-      const numRows = Math.ceil(nodes.length / gridSize);
-
-      // Center the grid around the offset point so (xOffset, zOffset)
-      // is the group's centre, not its top-left corner.
-      const gridWidth = (gridSize - 1) * nodeSpacing;
-      const gridDepth = (numRows - 1) * nodeSpacing;
-      const startX = xOffset - gridWidth / 2;
-      const startZ = zOffset - gridDepth / 2;
+      const offsets = computeGroupGridLayout(nodes).offsets;
 
       nodes.forEach((nodeId, index) => {
-        const row = Math.floor(index / gridSize);
-        const col = index % gridSize;
+        const [dx, dz] = offsets[index];
         const position = [
-          basePosition[0] + startX + col * nodeSpacing,
+          basePosition[0] + xOffset + dx,
           basePosition[1] + yOffset,
-          basePosition[2] + startZ + row * nodeSpacing,
+          basePosition[2] + zOffset + dz,
         ];
         nodePositions.set(nodeId, position);
         if (!nodeScales.has(nodeId)) {

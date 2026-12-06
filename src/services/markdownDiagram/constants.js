@@ -53,6 +53,18 @@ export const MIN_SCALE_FACTOR = 1.0;
 export const DESIRED_GAP = 8;
 export const JUNCTION_MARKER_SCALE = 0.35;
 
+// ── Size-aware group-member spacing ─────────────────────────────────────────
+
+/**
+ * Edge-to-edge gap between neighbouring members of a group container. The
+ * gap between two adjacent grid columns/rows is
+ * `(halfA + halfB) * GROUP_NODE_GAP_FACTOR`, floored at GROUP_NODE_MIN_GAP,
+ * so small leaf nodes pack tightly (≈30 unit centre distance) while large
+ * parents keep wide clearance (their own half-sizes dominate the stride).
+ */
+export const GROUP_NODE_MIN_GAP = 20;
+export const GROUP_NODE_GAP_FACTOR = 0.5;
+
 // ── Dynamic group container support ──────────────────────────────────────────
 
 /** Rotating colour palette for dynamically-discovered group containers. */
