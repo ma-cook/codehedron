@@ -16,6 +16,7 @@ const ObjectUI = React.memo(
     onHeaderToggle,
     onResizeToggle,
     onLineColorChange,
+    onGetColor,
     onDelete,
     onCodeToggle,
     showTransform = false,
@@ -36,6 +37,7 @@ const ObjectUI = React.memo(
       onHeaderToggle,
       onResizeToggle,
       onLineColorChange,
+      onGetColor,
       onDelete,
       onCodeToggle,
     };
@@ -229,8 +231,10 @@ const ObjectUI = React.memo(
           callbacksRef.current.onCodeToggle?.(objectId);
           break;
         case 'color':
-          console.log('Opening color picker with pickerId:', pickerId);
-          openColorPicker(pickerId, 'object-ui');
+          // Open the picker seeded with the object's CURRENT color (falls
+          // back to white when the caller supplies no getter) instead of
+          // always showing the default white swatch.
+          openColorPicker(pickerId, 'object-ui', callbacksRef.current.onGetColor?.() || null);
           break;
       }
     };

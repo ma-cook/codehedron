@@ -6,7 +6,6 @@ const ColorPicker = memo(({
   onColorSelect,
   onClose,
   pickerId = 'default',
-  initialColor = null,
 }) => {
   const pickerRef = useRef();
 
@@ -16,7 +15,6 @@ const ColorPicker = memo(({
   const cancelColorPicker = useColorPickerStore(
     (state) => state.cancelColorPicker
   );
-  const openColorPicker = useColorPickerStore((state) => state.openColorPicker);
 
   // Subscribe directly to this picker's state object (stable ref per picker)
   // so our own setCurrentColor writes re-render the display live — the old
@@ -26,14 +24,14 @@ const ColorPicker = memo(({
     (state) => state.colorPickers[pickerId]
   );
   const currentColor = pickerState?.currentColor ?? defaultColor;
-  const isOpen = pickerState?.isOpen ?? false;
 
-  // Initialize picker when component mounts
-  useEffect(() => {
-    if (!isOpen) {
-      openColorPicker(pickerId, 'default', initialColor);
-    }
-  }, [pickerId, initialColor, isOpen, openColorPicker]);
+  // NOTE: there is deliberately NO "initialize on mount" effect here. Every
+  // caller opens its picker's store entry (openColorPicker with the gating id
+  // and the current color) BEFORE this component mounts, and closes it on
+  // Apply/Cancel. The old re-open effect fired after that close and re-opened
+  // the same gated entry with the white default — resetting the swatch to
+  // white and keeping the picker mounted no matter how many times Apply or
+  // Cancel closed it.
   useEffect(() => {
     if (window.orbitControls) {
       window.orbitControls.enabled = false;

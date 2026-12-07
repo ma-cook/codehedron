@@ -412,6 +412,7 @@ const FaceUI = React.memo(
               }}
             >
               <ColorPicker
+                pickerId={pickerId}
                 onColorSelect={handleColorSelect}
                 onClose={() => {
                   closeColorPicker(pickerId);

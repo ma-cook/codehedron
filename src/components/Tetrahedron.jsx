@@ -749,6 +749,16 @@ const Tetrahedron = ({
     (newColor) => {
       tetrahedronActions.updateTetrahedron(id, { color: newColor });
 
+      // Write the objects store immediately (the Dodecahedron/Plane pattern):
+      // the deselected-object painters (edge + face instanced renderers) read
+      // from the objects array, which previously was only refreshed by the
+      // 2000ms poll echo — the ~2s color lag.
+      useObjectsStore.getState().setObjects((prevObjects) =>
+        prevObjects.map((obj) =>
+          obj.id === id ? { ...obj, color: newColor } : obj
+        )
+      );
+
       // Use unified debounced update
       debouncedUpdate(id, {
         color: newColor,
@@ -1300,6 +1310,7 @@ const Tetrahedron = ({
             onHeaderToggle={handleHeaderToggle}
             onResizeToggle={handleResizeToggle}
             onLineColorChange={handleLineColorChange}
+            onGetColor={() => tetrahedronState.color || objectData?.color || null}
             onDelete={() => onDelete?.(id)}
             showTransform={tetrahedronState.showTransform}
             showHeader={tetrahedronState.showHeader}

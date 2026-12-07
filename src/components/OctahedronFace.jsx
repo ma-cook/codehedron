@@ -1,6 +1,6 @@
 import React, { useMemo, useCallback } from 'react';
 import * as THREE from 'three';
-import { useOctahedronStore } from '../stores';
+import { useOctahedronStore, useObjectsStore } from '../stores';
 import { shallow } from 'zustand/shallow';
 import FaceIndicator from './FaceIndicator';
 import FaceUI from './FaceUI';
@@ -257,6 +257,16 @@ const OctahedronFace = React.memo(
               onColorChange={(color) => {
                 const updatedFaceColors = { ...faceColors, [faceName]: color };
                 updateOctahedronFaceColor(id, faceName, color);
+
+                // Write the objects store immediately (the Dodecahedron
+                // pattern): without it the face reset to default on deselect
+                // until the 2000ms poll echo landed.
+                useObjectsStore.getState().setObjects((prevObjects) =>
+                  prevObjects.map((obj) =>
+                    obj.id === id ? { ...obj, faceColors: updatedFaceColors } : obj
+                  )
+                );
+
                 if (onUpdate) {
                   debouncedUpdate(id, {
                     color: color,

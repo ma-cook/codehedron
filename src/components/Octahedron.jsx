@@ -626,6 +626,15 @@ const Octahedron = ({
     (newColor) => {
       octahedronActions.updateOctahedron(id, { color: newColor });
 
+      // Write the objects store immediately (the Dodecahedron/Plane pattern):
+      // the deselected-object painters read from the objects array, which
+      // previously was only refreshed by the 2000ms poll echo — the ~2s lag.
+      useObjectsStore.getState().setObjects((prevObjects) =>
+        prevObjects.map((obj) =>
+          obj.id === id ? { ...obj, color: newColor } : obj
+        )
+      );
+
       debouncedUpdate(id, {
         color: newColor,
         headerText: octahedronState.headerText || headerText,
@@ -1068,6 +1077,7 @@ const Octahedron = ({
           onHeaderToggle={handleHeaderToggle}
           onResizeToggle={handleResizeToggle}
           onLineColorChange={handleLineColorChange}
+          onGetColor={() => octahedronState.color || objectData?.color || null}
           onDelete={() => onDelete?.(id)}
           showTransform={octahedronState.showTransform}
           showHeader={octahedronState.showHeader}

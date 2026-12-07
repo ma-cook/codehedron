@@ -1,7 +1,7 @@
 // TetrahedronFace.jsx
 import React, { useMemo, useCallback } from 'react';
 import * as THREE from 'three';
-import { useTetrahedronStore } from '../stores';
+import { useTetrahedronStore, useObjectsStore } from '../stores';
 import { shallow } from 'zustand/shallow';
 import FaceIndicator from './FaceIndicator';
 import FaceUI from './FaceUI';
@@ -330,6 +330,18 @@ const TetrahedronFace = React.memo(
                 };
 
                 updateTetrahedronFaceColor(id, faceName, color);
+
+                // Write the objects store immediately (the Dodecahedron
+                // pattern): the selection-scoped face paint hands off on
+                // deselect to the global instanced renderer, which only
+                // rebuilds when the objects-array reference changes. Without
+                // this local write the face reset to default after deselect
+                // until the 2000ms poll echo landed.
+                useObjectsStore.getState().setObjects((prevObjects) =>
+                  prevObjects.map((obj) =>
+                    obj.id === id ? { ...obj, faceColors: updatedFaceColors } : obj
+                  )
+                );
 
                 if (onUpdate) {
                   debouncedUpdate(id, {

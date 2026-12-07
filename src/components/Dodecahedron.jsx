@@ -1307,6 +1307,7 @@ const Sphere = React.memo(
               onHeaderToggle={handleHeaderToggle}
               onResizeToggle={handleResizeToggle}
               onLineColorChange={handleLineColorChange}
+              onGetColor={() => dodecahedron?.color || objectData?.color || null}
               onDelete={() => onDelete?.(id)}
               showTransform={dodecahedron?.showTransform}
               showHeader={dodecahedron?.showHeader}

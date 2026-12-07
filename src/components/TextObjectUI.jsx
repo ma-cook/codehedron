@@ -176,6 +176,7 @@ const TextObjectUI = forwardRef(
             />
             {showColorPicker && (
               <ColorPicker
+                pickerId={pickerId}
                 onColorSelect={(color) => {
                   onStyleChange({ color }); // Fix: use onStyleChange instead of onBorderChange
                   closeColorPicker(pickerId);

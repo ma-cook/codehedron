@@ -261,6 +261,7 @@ const LineUI = memo(({
         >
           {' '}
           <ColorPicker
+            pickerId={pickerId}
             onColorSelect={(color) => {
               onColorChange?.(color);
               closeColorPicker(pickerId);

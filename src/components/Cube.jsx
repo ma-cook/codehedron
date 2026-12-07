@@ -833,6 +833,16 @@ const Cube = ({
     (newColor) => {
       updateCube(id, { color: newColor });
 
+      // Write the objects store immediately (the Dodecahedron/Plane pattern):
+      // the globally-instanced wireframe reads cube.color from the objects
+      // array, which previously was only refreshed by the 2000ms poll echo —
+      // the source of the ~2s "the color hasn't changed" lag.
+      useObjectsStore.getState().setObjects((prevObjects) =>
+        prevObjects.map((obj) =>
+          obj.id === id ? { ...obj, color: newColor } : obj
+        )
+      );
+
       // Use unified debounced update
       debouncedUpdate(id, {
         color: newColor,
@@ -868,6 +878,18 @@ const Cube = ({
       };
 
       updateCubeFaceColor(id, face, color);
+
+      // Write the objects store immediately (the Dodecahedron pattern): the
+      // selected-object face paint is selection-scoped and hands off on
+      // deselect to GlobalCubeFaceRenderer, which only rebuilds when the
+      // objects-array reference changes. Without this local write the face
+      // fell back to the default look after deselect until the 2000ms poll
+      // echo landed.
+      useObjectsStore.getState().setObjects((prevObjects) =>
+        prevObjects.map((obj) =>
+          obj.id === id ? { ...obj, faceColors: updatedFaceColors } : obj
+        )
+      );
 
       // Use unified debounced update
       debouncedUpdate(id, {
@@ -1637,6 +1659,7 @@ const Cube = ({
           onHeaderToggle={handleHeaderToggle}
           onResizeToggle={handleResizeToggle}
           onLineColorChange={handleLineColorChange}
+          onGetColor={() => cube?.color || objectData?.color || null}
           onDelete={() => onDelete?.(id)}
           showTransform={cube?.showTransform}
           showHeader={cube?.showHeader}

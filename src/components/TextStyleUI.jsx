@@ -179,7 +179,9 @@ export const TextStyleUIContent = ({
                 if (showColorPicker) {
                   closeColorPicker(pickerId);
                 } else {
-                  openColorPicker(pickerId, `text-style-${uiType}`);
+                  // Seed the picker with the text's current color so the
+                  // swatch opens on what's actually rendered.
+                  openColorPicker(pickerId, `text-style-${uiType}`, currentColor);
                 }
               })
             }
