@@ -23,6 +23,7 @@ import { useLandingThemeVars } from './landingTheme';
 import { OrganizationManager } from './components/OrganizationManager';
 import { AdminDashboard } from './components/AdminDashboard';
 import { FeedbackPanel } from './components/FeedbackPanel';
+import ApiKeysPanel from './components/ApiKeysPanel';
 import { UpgradePrompt, TIER_LIMITS } from './components/UpgradePrompt';
 import {
   getUserOrganizations,
@@ -95,6 +96,7 @@ function LandingApp({ onOpenSpace, onTryWithoutAccount }) {
   const [showOrgManager, setShowOrgManager] = useState(false);
   const [showAdminDashboard, setShowAdminDashboard] = useState(false);
   const [showFeedback, setShowFeedback] = useState(false);
+  const [showApiKeys, setShowApiKeys] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
   // Landing inner view: 'home' (hero / dashboard), or one of the doc pages
   // ('features' | 'faerie' | 'faq'). Available to signed-in and anonymous
@@ -524,6 +526,7 @@ function LandingApp({ onOpenSpace, onTryWithoutAccount }) {
         currentUser={user}
         isAdmin={isAppAdmin}
       />
+      <ApiKeysPanel show={showApiKeys} onClose={() => setShowApiKeys(false)} />
 
       <TopBar
         view="landing"
@@ -533,6 +536,7 @@ function LandingApp({ onOpenSpace, onTryWithoutAccount }) {
         onLogout={handleLogout}
         onOpenOrgManager={() => setShowOrgManager(true)}
         onOpenAdmin={() => setShowAdminDashboard(true)}
+        onOpenApiKeys={() => setShowApiKeys(true)}
         onOpenFeatures={() => setLandingView('features')}
         onOpenFaq={() => setLandingView('faq')}
         onOpenFaerie={() => setLandingView('faerie')}

@@ -1,9 +1,25 @@
 import { Router } from 'express';
-import { randomUUID } from 'crypto';
 import pool from '../db.js';
+import {
+  PlanEngineError,
+  createPlan as createPlanInDb,
+  addPlanTask as addPlanTaskInDb,
+  updatePlanTask as updatePlanTaskInDb,
+  claimNextPlanTask,
+  heartbeatPlanTask,
+  finishPlanTask,
+  releasePlanTask,
+} from '../services/planTaskEngine.js';
 
 export const router = Router();
 export const planItemRouter = Router({ mergeParams: true });
+
+// Map planTaskEngine typed errors onto HTTP statuses so the REST surface and
+// the MCP tools stay in lockstep on semantics.
+const ENGINE_STATUS = { invalid: 400, not_found: 404, conflict: 409 };
+function engineStatus(err) {
+  return err instanceof PlanEngineError ? ENGINE_STATUS[err.code] || 400 : 500;
+}
 
 export function resolvePlanSpace(req, res, next) {
   const spaceId = req.body?.spaceId || req.query?.spaceId;
@@ -128,12 +144,8 @@ router.post('/', async (req, res) => {
   if (!spaceId) return res.status(400).json({ error: 'spaceId is required' });
 
   try {
-    const result = await pool.query(
-      `INSERT INTO plans (space_id, title) VALUES ($1, $2) RETURNING *`,
-      [spaceId, title || 'Plan']
-    );
-    const plan = result.rows[0];
-    res.status(201).json({ ...plan, tasks: [] });
+    const plan = await createPlanInDb(spaceId, title);
+    res.status(201).json(plan);
   } catch (err) {
     console.error('Create plan error:', err);
     res.status(500).json({ error: 'Failed to create plan' });
@@ -180,39 +192,18 @@ planItemRouter.post('/tasks', async (req, res) => {
   const plan = req.plan;
 
   try {
-    const previous = independent ? null : await pool.query(
-      `SELECT id FROM plan_tasks
-       WHERE plan_id = $1
-       ORDER BY sort_order DESC, created_at DESC
-       LIMIT 1`,
-      [plan.id]
-    );
-
-    const maxOrder = await pool.query(
-      `SELECT COALESCE(MAX(sort_order), -1) + 1 AS next_order FROM plan_tasks WHERE plan_id = $1`,
-      [plan.id]
-    );
-
-    const dependsOn = previous?.rows[0]?.id ? [previous.rows[0].id] : [];
-
-    const result = await pool.query(
-      `INSERT INTO plan_tasks
-         (plan_id, space_id, user_id, user_name, user_picture, text, sort_order, depends_on)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8::uuid[]) RETURNING *`,
-      [
-        plan.id,
-        plan.space_id,
-        userId || 'anonymous',
-        userName || 'Anonymous',
-        userPicture || null,
-        text,
-        maxOrder.rows[0].next_order,
-        dependsOn,
-      ]
-    );
-
-    res.status(201).json(result.rows[0]);
+    const task = await addPlanTaskInDb(plan, {
+      text,
+      userId: userId || 'anonymous',
+      userName: userName || 'Anonymous',
+      userPicture: userPicture || null,
+      independent: !!independent,
+    });
+    res.status(201).json(task);
   } catch (err) {
+    if (err instanceof PlanEngineError) {
+      return res.status(engineStatus(err)).json({ error: err.message });
+    }
     console.error('Add plan task error:', err);
     res.status(500).json({ error: 'Failed to add task' });
   }
@@ -237,27 +228,12 @@ planItemRouter.patch('/tasks/:taskId', async (req, res) => {
   }
 
   try {
-    const result = await pool.query(
-      `UPDATE plan_tasks
-       SET status = COALESCE($3, status),
-           completed_at = CASE
-             WHEN $3 = 'completed' THEN NOW()
-             WHEN $3 = 'todo' THEN NULL
-             ELSE completed_at
-           END,
-           last_error = CASE WHEN $4::boolean THEN $5 ELSE last_error END,
-           claimed_by = CASE WHEN $3 IN ('completed', 'todo') THEN NULL ELSE claimed_by END,
-           claimed_at = CASE WHEN $3 IN ('completed', 'todo') THEN NULL ELSE claimed_at END,
-           claim_token = CASE WHEN $3 IN ('completed', 'todo') THEN NULL ELSE claim_token END,
-           ticket_id = CASE WHEN $3 = 'todo' THEN NULL ELSE ticket_id END
-       WHERE id = $1 AND plan_id = $2
-       RETURNING *`,
-      [taskId, plan.id, status ?? null, hasError, lastError ?? null]
-    );
-
-    if (result.rows.length === 0) return res.status(404).json({ error: 'Task not found' });
-    res.json(result.rows[0]);
+    const task = await updatePlanTaskInDb(plan, taskId, { status, lastError });
+    res.json(task);
   } catch (err) {
+    if (err instanceof PlanEngineError) {
+      return res.status(engineStatus(err)).json({ error: err.message });
+    }
     console.error('Update plan task error:', err);
     res.status(500).json({ error: 'Failed to update task' });
   }
@@ -270,112 +246,21 @@ planItemRouter.post('/claim-next', async (req, res) => {
 
   const plan = req.plan;
   const retryTaskId = typeof req.body?.retryTaskId === 'string' ? req.body.retryTaskId : null;
-  const client = await pool.connect();
 
   try {
-    await client.query('BEGIN');
-    await client.query(`SELECT pg_advisory_xact_lock(hashtext($1))`, [plan.id]);
-
-    await client.query(
-      `WITH stale AS (
-         UPDATE plan_tasks
-         SET status = 'todo',
-             claimed_by = NULL,
-             claimed_at = NULL,
-             claim_token = NULL,
-             completed_at = NULL,
-             ticket_id = NULL,
-             last_error = COALESCE(last_error, 'Run interrupted')
-         WHERE plan_id = $1
-           AND status = 'working_on'
-           AND (claimed_at IS NULL OR claimed_at < NOW() - INTERVAL '2 minutes')
-         RETURNING id
-       )
-       UPDATE workflow_tickets
-       SET status = 'rejected', updated_at = NOW()
-       WHERE plan_task_id IN (SELECT id FROM stale)
-         AND status IN ('in_progress', 'to_review')`,
-      [plan.id]
-    );
-
-    const active = await client.query(
-      `SELECT id, status FROM plan_tasks
-       WHERE plan_id = $1 AND status IN ('working_on', 'to_review')
-       ORDER BY sort_order ASC, created_at ASC
-       LIMIT 1`,
-      [plan.id]
-    );
-
-    if (active.rows.length > 0) {
-      await client.query('COMMIT');
-      return res.status(409).json({
-        error: 'The plan already has an active task',
-        activeTask: active.rows[0],
+    const { task, claimToken } = await claimNextPlanTask(plan, req.user.sub, { retryTaskId });
+    res.json({ task, claimToken });
+  } catch (err) {
+    if (err instanceof PlanEngineError) {
+      return res.status(engineStatus(err)).json({
+        error: err.message,
+        ...(err.code === 'conflict' && err.extra?.activeTask
+          ? { activeTask: err.extra.activeTask }
+          : {}),
       });
     }
-
-    let task = null;
-    if (retryTaskId) {
-      const retry = await client.query(
-        `SELECT t.* FROM plan_tasks t
-         WHERE t.id = $2
-           AND t.plan_id = $1
-           AND t.status = 'todo'
-           AND NOT EXISTS (
-             SELECT 1 FROM plan_tasks d
-             WHERE d.id = ANY(t.depends_on) AND d.status <> 'completed'
-           )
-         FOR UPDATE SKIP LOCKED`,
-        [plan.id, retryTaskId]
-      );
-      task = retry.rows[0] || null;
-    }
-
-    if (!task) {
-      const next = await client.query(
-        `SELECT t.* FROM plan_tasks t
-         WHERE t.plan_id = $1
-           AND t.status = 'todo'
-           AND NOT EXISTS (
-             SELECT 1 FROM plan_tasks d
-             WHERE d.id = ANY(t.depends_on) AND d.status <> 'completed'
-           )
-         ORDER BY t.sort_order ASC, t.created_at ASC
-         LIMIT 1
-         FOR UPDATE SKIP LOCKED`,
-        [plan.id]
-      );
-      task = next.rows[0] || null;
-    }
-
-    if (!task) {
-      await client.query('COMMIT');
-      return res.json({ task: null, claimToken: null });
-    }
-
-    const claimToken = randomUUID();
-    const claimed = await client.query(
-      `UPDATE plan_tasks
-       SET status = 'working_on',
-           claimed_by = $1,
-           claimed_at = NOW(),
-           claim_token = $2::uuid,
-           completed_at = NULL,
-           ticket_id = NULL,
-           last_error = NULL
-       WHERE id = $3
-       RETURNING *`,
-      [req.user.sub, claimToken, task.id]
-    );
-
-    await client.query('COMMIT');
-    res.json({ task: claimed.rows[0], claimToken });
-  } catch (err) {
-    await client.query('ROLLBACK');
     console.error('Claim plan task error:', err);
     res.status(500).json({ error: 'Failed to claim task' });
-  } finally {
-    client.release();
   }
 });
 
@@ -387,21 +272,12 @@ planItemRouter.post('/tasks/:taskId/heartbeat', async (req, res) => {
   }
 
   try {
-    const result = await pool.query(
-      `UPDATE plan_tasks
-       SET claimed_at = NOW()
-       WHERE id = $1
-         AND plan_id = $2
-         AND status = 'working_on'
-         AND claim_token = $3::uuid
-       RETURNING *`,
-      [taskId, req.plan.id, claimToken]
-    );
-    if (result.rows.length === 0) {
-      return res.status(409).json({ error: 'Task claim is no longer active' });
-    }
-    res.json({ task: result.rows[0] });
+    const task = await heartbeatPlanTask(req.plan, taskId, claimToken);
+    res.json({ task });
   } catch (err) {
+    if (err instanceof PlanEngineError) {
+      return res.status(engineStatus(err)).json({ error: err.message });
+    }
     console.error('Heartbeat plan task error:', err);
     res.status(500).json({ error: 'Failed to heartbeat task' });
   }
@@ -414,75 +290,15 @@ planItemRouter.post('/tasks/:taskId/finish', async (req, res) => {
     return res.status(400).json({ error: 'claimToken and ticketId are required' });
   }
 
-  const client = await pool.connect();
   try {
-    await client.query('BEGIN');
-
-    const ticket = await client.query(
-      `SELECT id FROM workflow_tickets
-       WHERE id = $1 AND space_id = $2
-         AND (plan_task_id IS NULL OR plan_task_id = $3)
-         AND status IN ('in_progress', 'to_review', 'committed')`,
-      [ticketId, req.plan.space_id, taskId]
-    );
-    if (ticket.rows.length === 0) {
-      await client.query('ROLLBACK');
-      return res.status(400).json({ error: 'Workflow ticket not found in this space' });
-    }
-
-    const existing = await client.query(
-      `SELECT * FROM plan_tasks
-       WHERE id = $1 AND plan_id = $2 AND status = 'to_review' AND ticket_id = $3
-       FOR UPDATE`,
-      [taskId, req.plan.id, ticketId]
-    );
-    if (existing.rows.length > 0) {
-      await client.query(
-        `UPDATE workflow_tickets
-         SET plan_task_id = COALESCE(plan_task_id, $1), updated_at = NOW()
-         WHERE id = $2 AND space_id = $3`,
-        [taskId, ticketId, req.plan.space_id]
-      );
-      await client.query('COMMIT');
-      return res.json({ task: existing.rows[0] });
-    }
-
-    const result = await client.query(
-      `UPDATE plan_tasks
-       SET status = 'to_review',
-           ticket_id = $1,
-           claimed_by = NULL,
-           claimed_at = NULL,
-           claim_token = NULL,
-           completed_at = NULL
-       WHERE id = $2
-         AND plan_id = $3
-         AND status = 'working_on'
-         AND claim_token = $4::uuid
-       RETURNING *`,
-      [ticketId, taskId, req.plan.id, claimToken]
-    );
-
-    if (result.rows.length === 0) {
-      await client.query('ROLLBACK');
-      return res.status(409).json({ error: 'Task claim is no longer active' });
-    }
-
-    await client.query(
-      `UPDATE workflow_tickets
-       SET plan_task_id = COALESCE(plan_task_id, $1), updated_at = NOW()
-       WHERE id = $2 AND space_id = $3`,
-      [taskId, ticketId, req.plan.space_id]
-    );
-
-    await client.query('COMMIT');
-    res.json({ task: result.rows[0] });
+    const task = await finishPlanTask(req.plan, taskId, { claimToken, ticketId });
+    res.json({ task });
   } catch (err) {
-    await client.query('ROLLBACK');
+    if (err instanceof PlanEngineError) {
+      return res.status(engineStatus(err)).json({ error: err.message });
+    }
     console.error('Finish plan task error:', err);
     res.status(500).json({ error: 'Failed to finish task' });
-  } finally {
-    client.release();
   }
 });
 
@@ -497,27 +313,12 @@ planItemRouter.post('/tasks/:taskId/release', async (req, res) => {
   }
 
   try {
-    const result = await pool.query(
-      `UPDATE plan_tasks
-       SET status = 'todo',
-           claimed_by = NULL,
-           claimed_at = NULL,
-           claim_token = NULL,
-           completed_at = NULL,
-           ticket_id = NULL,
-           last_error = $1
-       WHERE id = $2
-         AND plan_id = $3
-         AND status = 'working_on'
-         AND claim_token = $4::uuid
-       RETURNING *`,
-      [error || null, taskId, req.plan.id, claimToken]
-    );
-    if (result.rows.length === 0) {
-      return res.status(409).json({ error: 'Task claim is no longer active' });
-    }
-    res.json({ task: result.rows[0] });
+    const task = await releasePlanTask(req.plan, taskId, { claimToken, error });
+    res.json({ task });
   } catch (err) {
+    if (err instanceof PlanEngineError) {
+      return res.status(engineStatus(err)).json({ error: err.message });
+    }
     console.error('Release plan task error:', err);
     res.status(500).json({ error: 'Failed to release task' });
   }

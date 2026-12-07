@@ -1,5 +1,6 @@
 import { Router } from 'express';
 import pool from '../db.js';
+import { TicketError, createWorkflowTicket } from '../services/workflowTickets.js';
 
 export const router = Router();
 export const ticketItemRouter = Router({ mergeParams: true });
@@ -12,7 +13,6 @@ const VALID_STATUSES = new Set([
   'rejected',
 ]);
 
-const MAX_PROMPT_LENGTH = 200000;
 const MAX_FILES = 500;
 const MAX_DIFFS = 500;
 
@@ -92,75 +92,24 @@ router.post('/', async (req, res) => {
     return res.status(401).json({ error: 'Authentication required' });
   }
 
-  const rawFull = typeof req.body?.promptFull === 'string' ? req.body.promptFull : '';
-  const rawPreview = typeof req.body?.promptPreview === 'string' ? req.body.promptPreview : '';
-  const promptFull = rawFull.slice(0, MAX_PROMPT_LENGTH);
-  const promptPreview = (rawPreview || promptFull).slice(0, 120);
-  if (!promptPreview) return res.status(400).json({ error: 'promptPreview is required' });
-
-  const filesTouched = Array.isArray(req.body?.filesTouched)
-    ? req.body.filesTouched.filter((file) => typeof file === 'string').slice(0, MAX_FILES)
-    : [];
-  const diffs = Array.isArray(req.body?.diffs)
-    ? req.body.diffs.filter((diff) => diff && typeof diff === 'object').slice(0, MAX_DIFFS)
-    : [];
-
-  const userId = req.user.sub;
-  const userName = req.user.name || req.user.email || 'Anonymous';
-  const userPicture = req.user.picture || null;
-  const planTaskId = typeof req.body?.planTaskId === 'string' ? req.body.planTaskId : null;
-
-  const client = await pool.connect();
   try {
-    await client.query('BEGIN');
-
-    if (planTaskId) {
-      const claim = await client.query(
-        `SELECT id FROM plan_tasks
-         WHERE id = $1 AND space_id = $2 AND status = 'working_on' AND claimed_by = $3
-         FOR UPDATE`,
-        [planTaskId, req.body.spaceId, userId]
-      );
-      if (claim.rows.length === 0) {
-        await client.query('ROLLBACK');
-        return res.status(400).json({ error: 'Plan task is not claimed by this user' });
-      }
-    }
-
-    const result = await client.query(
-      `INSERT INTO workflow_tickets
-         (space_id, user_id, user_name, user_picture, prompt_preview, prompt_full,
-          files_touched, diffs, plan_task_id)
-       VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, $8::jsonb, $9)
-       RETURNING *`,
-      [
-        req.body.spaceId,
-        userId,
-        userName,
-        userPicture,
-        promptPreview,
-        promptFull,
-        JSON.stringify(filesTouched),
-        JSON.stringify(diffs),
-        planTaskId,
-      ]
-    );
-
-    if (planTaskId) {
-      await client.query(
-        `UPDATE plan_tasks SET ticket_id = $1 WHERE id = $2`,
-        [result.rows[0].id, planTaskId]
-      );
-    }
-
-    await client.query('COMMIT');
-    res.status(201).json(serializeTicket(result.rows[0]));
+    const ticket = await createWorkflowTicket(req.body.spaceId, req.user, {
+      promptFull: req.body?.promptFull,
+      promptPreview: req.body?.promptPreview,
+      filesTouched: req.body?.filesTouched,
+      diffs: req.body?.diffs,
+      planTaskId:
+        typeof req.body?.planTaskId === 'string' ? req.body.planTaskId : null,
+    });
+    res.status(201).json(ticket);
   } catch (err) {
-    await client.query('ROLLBACK');
+    if (err instanceof TicketError) {
+      return res
+        .status(err.code === 'conflict' ? 409 : 400)
+        .json({ error: err.message });
+    }
     console.error('Create workflow ticket error:', err);
     res.status(500).json({ error: 'Failed to create workflow ticket' });
-  } finally {
-    client.release();
   }
 });
 

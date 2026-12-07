@@ -3,11 +3,13 @@ import cors from 'cors';
 import { createServer } from 'http';
 import { createWSServer } from './ws/index.js';
 import { authenticate, optionalAuth } from './auth/middleware.js';
+import { authenticateApiKey } from './auth/apiKeyAuth.js';
 import { requireSpaceReadAccess } from './auth/spaceAccess.js';
 import { requireAdmin, getAdminEmailDiagnostics } from './auth/admin.js';
 import pool from './db.js';
 import { runMigrations } from './migrate.js';
 import { backfillSlugs } from './backfillSlugs.js';
+import { createMcpRequestHandler } from './mcp/transport.js';
 
 const app = express();
 const httpServer = createServer(app);
@@ -117,6 +119,13 @@ app.use('/api/llm', llmRouter);
 // Puppeteer scan worker
 import { router as zenRouter } from './workers/runtimeScan.js';
 app.use('/api/zen', authenticate, zenRouter);
+
+// Personal access tokens (machine-to-machine auth for the MCP endpoint)
+import { router as apiKeysRouter } from './api/apiKeys.js';
+app.use('/api/keys', authenticate, apiKeysRouter);
+
+// MCP (Model Context Protocol) server — stateless Streamable HTTP, PAT-authed
+app.use('/mcp', authenticateApiKey, createMcpRequestHandler());
 
 // WebSocket
 import { registerChatHandlers } from './ws/chat.js';

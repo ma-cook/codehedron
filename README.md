@@ -137,6 +137,37 @@ So an agent answering "why does checkout still charge tax after the coupon is ap
 
 Because the Faerie file carries per-symbol `codeFilePath` + `startLine`/`endLine`, the two layers stay linked: an LLM can jump from any node in the architectural map straight to the precise lines of real source, then zoom back out to the map for the next hop, keeping full-codebase awareness inside a small, focused prompt.
 
+## MCP Server
+
+CodeHedron exposes an [MCP (Model Context Protocol)](https://modelcontextprotocol.io) server so external agents — Claude Desktop, Claude Code, Cursor, or any MCP client — can read your architecture maps and work as agents on space plans.
+
+- **Endpoint**: `POST /mcp` on the API (stateless Streamable HTTP)
+- **Auth**: personal access tokens (`chd_…`), created in the app under the avatar menu → **API keys**
+
+### Tools
+
+| Group | Tools |
+|---|---|
+| Architecture graph | `list_spaces`, `get_space_graph`, `search_nodes`, `get_node_info`, `get_dependencies`, `find_path`, `detect_communities` |
+| Plans & workflow | `list_plans`, `get_plan`, `create_plan`, `add_task`, `update_task_status`, `claim_next_task`, `heartbeat_task`, `finish_task`, `release_task`, `submit_workflow_ticket`, `get_workflow_ticket`, `list_workflow_tickets` |
+| Scans | `list_scan_jobs`, `get_scan_job` |
+
+### Client configuration (Claude Desktop)
+
+```json
+{
+  "mcpServers": {
+    "codehedron": {
+      "type": "http",
+      "url": "https://api.codehedron.dev/mcp",
+      "headers": { "Authorization": "Bearer chd_YOUR_KEY_HERE" }
+    }
+  }
+}
+```
+
+The worker tools (`claim_next_task` → `heartbeat_task` → `finish_task`/`release_task`) follow the same claim semantics as the in-app plan runner: one active task per plan, dependency-aware claiming, and a 2-minute heartbeat window.
+
 ## Performance Optimisations
 
 ### Rendering

@@ -83,6 +83,7 @@ const TopBar = ({
   onLogout,
   onOpenOrgManager,
   onOpenAdmin,
+  onOpenApiKeys,
   onOpenFeatures,
   onOpenFaq,
   onOpenFaerie,
@@ -465,6 +466,17 @@ const TopBar = ({
                     }}
                   >
                     Admin
+                  </button>
+                )}
+                {!user.isGuest && typeof onOpenApiKeys === 'function' && (
+                  <button
+                    className="avatar-dropdown-item"
+                    onClick={() => {
+                      setDropdownOpen(false);
+                      onOpenApiKeys();
+                    }}
+                  >
+                    API keys
                   </button>
                 )}
                 <button
