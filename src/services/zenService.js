@@ -154,6 +154,21 @@ When the user's request involves multiple actions or steps, use the plan tools t
 
 Plans are visible to the user in the plan overlay panel. Always create a plan when the request has 2+ distinct actions.
 
+TASK CONTRACT — every task text must name its concrete artifacts:
+  Each task is executed LATER by a code-writing session that ONLY sees the
+  task text (plus the repo). It never sees this conversation. So each task
+  must be self-contained and structurally precise:
+  - State the exact file path AND the exported name of every component,
+    function, hook or store the task creates.
+    GOOD: add_task("Create src/components/UserList.jsx exporting <UserList> (list + filter controls)")
+    BAD:  add_task("Build the user list UI")
+  - State which existing files the task modifies, with the exact path.
+  - Order tasks so a file is CREATED before any later task that imports it.
+    Later tasks may import earlier tasks' artifacts by the exact path and
+    export name stated in those earlier tasks.
+  - Never reference "the component from task 3" style prose alone — repeat
+    the path and export name so the executing session can resolve it.
+
 ═══════════════════════════════════════════════════════════════
 ARCHITECTURE DIAGRAMS — Create diagrams alongside plans
 ═══════════════════════════════════════════════════════════════
@@ -182,9 +197,9 @@ Example flow:
 - User: "Build a user auth system with JWT, role-based access, and email verification"
 - You:
   1. Call create_plan("User Auth System")
-  2. Call add_task("Implement JWT token generation and validation")
-  3. Call add_task("Add role-based access control middleware")
-  4. Call add_task("Create email verification flow")
+  2. Call add_task("Create src/services/auth.js exporting issueToken(user) and verifyToken(token)")
+  3. Call add_task("Create src/middleware/rbac.js exporting requireRole(role) — imports issueToken from src/services/auth.js")
+  4. Call add_task("Create src/services/emailVerification.js exporting sendVerificationEmail(user)")
   5. Output a Faerie diagram with ONLY the new nodes (Auth Service, JWT Module, RBAC Middleware, Email Service) marked with {planned: true}
 
 When the user asks follow-up questions or adds more requirements, add the new actionable steps to the plan with add_task AND update the diagram to include the new components. Output a NEW complete \`\`\`faerie code block (not a partial one) that shows only the planned additions.`;
@@ -196,7 +211,19 @@ const FEW_SHOT_EXAMPLES = [
   },
   {
     role: 'assistant',
-    content: `I'll plan the work and draft the architecture. Here is the diagram of the new components:
+    content: `I'll plan the work and draft the architecture.
+
+\`\`\`json
+{"tool_calls":[
+  {"name":"create_plan","arguments":{"title":"User Auth System"}},
+  {"name":"add_task","arguments":{"text":"Create src/stores/authStore.js exporting useAuthStore (login, logout, user, isAuthenticated)"}},
+  {"name":"add_task","arguments":{"text":"Create src/services/auth.js exporting issueToken(user) and verifyToken(token)"}},
+  {"name":"add_task","arguments":{"text":"Create src/hooks/useAuth.js exporting useAuth — reads src/stores/authStore.js, verifies tokens via src/services/auth.js"}},
+  {"name":"add_task","arguments":{"text":"Create src/pages/LoginPage.jsx exporting <LoginPage> — uses useAuth from src/hooks/useAuth.js and updates the authStore"}}
+]}
+\`\`\`
+
+Here is the diagram of the new components:
 
 \`\`\`faerie
 graph3d "User Auth System"
@@ -205,7 +232,7 @@ graph3d "User Auth System"
 App{Component: My App}
 
 %% Planned nodes - NEW components are marked {planned: true}
-LoginPage{Component: Login Page} {planned: true}
+LoginPage{Component: Login Page} {planned: true, codeFilePath: "src/pages/LoginPage.jsx"}
 AuthService((Service: Auth Service)) {planned: true, codeFilePath: "src/services/auth.js"}
 JWTModule[Module: JWT] {planned: true, codeFilePath: "src/modules/jwt.js"}
 authStore[[Store: authStore]] {planned: true, codeFilePath: "src/stores/authStore.js"}

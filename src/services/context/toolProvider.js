@@ -269,9 +269,9 @@ export const PLAN_TOOLS = [
   }),
   new ToolDefinition({
     name: 'add_task',
-    description: 'Add a task to the active plan. Call create_plan first if none exists.',
+    description: 'Add a task to the active plan. Call create_plan first if none exists. Each task is executed later by a code-writing session that ONLY sees the task text, so the text must be self-contained: state the exact file paths and the exported names of every component/function/hook/store the task creates, and the exact paths of any existing files it modifies.',
     parameters: {
-      text: { type: 'string', description: 'Description of the task to add' },
+      text: { type: 'string', description: 'Task description. Include exact file paths + export names for everything the task creates, e.g. "Create src/components/UserList.jsx exporting <UserList> (list + filter controls), imports fetchUsers from src/api/users.js"' },
     },
     required: ['text'],
   }),

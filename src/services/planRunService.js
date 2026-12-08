@@ -39,6 +39,7 @@ import { getBranchRef } from './githubIssuesService';
 import { isGithubAuthenticated } from './githubRepoService';
 import { buildOrchestratedPlanRunPrompt } from './planExecution';
 import { hasSearchReplaceMarkers } from './githubPushService';
+import { validateChanges } from './context/importValidator';
 
 const REVIEW_POLL_MS = 15_000;
 const HEARTBEAT_MS = 20_000;
@@ -384,10 +385,25 @@ function buildSharedContextNote(planId) {
 
 async function executeTask(handle, coordinates, task) {
   const { owner, repo } = coordinates;
-  const plan = usePlanStore.getState().getPlanState(handle.planId).plan;
+  const planState = usePlanStore.getState().getPlanState(handle.planId);
+  const plan = planState.plan;
   const auth = useAuthStore.getState().authState;
   const user = auth.user;
-  const prompt = buildOrchestratedPlanRunPrompt(plan, task, buildSharedContextNote(handle.planId));
+  // Remaining tasks give the worker awareness of what LATER tasks will
+  // create, so it never imports a module that only a future task provides.
+  // On a retry, the failed attempt's recorded error is fed back so the
+  // worker fixes the actual cause instead of repeating it blind.
+  const remainingTasks = (planState.tasks || [])
+    .filter((t) => t.id !== task.id && t.status === 'todo')
+    .sort((a, b) => (a.sortOrder || 0) - (b.sortOrder || 0));
+  const isRetry = handle.claimIsRetry === true;
+  const previousError = isRetry ? (handle.lastTaskError || null) : null;
+  const prompt = buildOrchestratedPlanRunPrompt(
+    plan,
+    task,
+    buildSharedContextNote(handle.planId),
+    { remainingTasks, previousError }
+  );
 
   usePlanRunStore.getState().setStatus(handle.planId, 'running');
   usePlanRunStore.getState().setCurrentTask(handle.planId, task.id);
@@ -458,6 +474,30 @@ async function executeTask(handle, coordinates, task) {
       throw new Error(`Generated changes for ${unapplied.filePath} did not apply cleanly`);
     }
 
+    // Import gate — the last check before a PR is created. Every relative or
+    // aliased import must resolve to a repo file or a file this task creates,
+    // and named imports must exist in their target's exports. A failure here
+    // never reaches the PR: the task fails with the precise list, and the
+    // retry prompt feeds it back so the worker fixes the actual cause.
+    const codeState = useCodeStore.getState();
+    const importReport = validateChanges({
+      changes: newChanges.map((change) => ({
+        filePath: change.filePath,
+        proposed: change.proposed,
+      })),
+      fileTree: codeState.repoFileTree || [],
+      repoFileContents: codeState.repoFileContents || {},
+    });
+    if (importReport.errors.length > 0) {
+      const details = importReport.errors.slice(0, 10).map((e) => `- ${e.message}`).join('\n');
+      const more = importReport.errors.length > 10
+        ? `\n(and ${importReport.errors.length - 10} more)`
+        : '';
+      throw new Error(
+        `The generated code contains imports that do not resolve — fix them before delivery (create the missing module in this task, or import something that exists):\n${details}${more}`
+      );
+    }
+
     const files = newChanges.map((change) => ({
       path: change.filePath,
       content: change.proposed,
@@ -505,6 +545,9 @@ async function executeTask(handle, coordinates, task) {
       handle.defaultBranch
     );
   } catch (err) {
+    // Remember WHY this task failed so a retry (handle.retryTaskId) can
+    // feed the reason back to the worker instead of re-running blind.
+    handle.lastTaskError = err.message || String(err);
     if (ticket?.githubPrNumber && ticket.status !== 'merged') {
       await closePlanPullRequest({ owner, repo, ticket });
     }
@@ -590,6 +633,10 @@ async function runPlan(handle) {
       usePlanRunStore.getState().setStatus(handle.planId, 'idle');
       break;
     }
+    // Capture whether THIS claim is the retry before the retryTaskId is
+    // consumed — executeTask feeds the previous failure back to the worker.
+    handle.claimIsRetry = handle.retryTaskId != null
+      && handle.retryTaskId === claim.task.id;
     handle.retryTaskId = null;
     handle.activeClaim = {
       taskId: claim.task.id,
@@ -603,7 +650,9 @@ async function runPlan(handle) {
       || claim.task;
     const outcome = await executeTask(handle, coordinates, task);
     handle.activeClaim = null;
+    handle.claimIsRetry = false;
     if (outcome === 'merged') {
+      handle.lastTaskError = null;
       usePlanStore.getState().logPlanActivity(handle.planId, 'task_completed', task.text?.slice(0, 80) || null);
       usePlanRunStore.getState().setLastFailedTaskId(handle.planId, null);
       continue;
@@ -628,6 +677,8 @@ export async function startPlanRun({ spaceId, planId, boundWindowId, ensureWorke
     cancelled: false,
     timers: new Map(),
     rebaseAttempted: new Set(),
+    claimIsRetry: false,
+    lastTaskError: null,
   };
 
   runStore.clearError(planId);

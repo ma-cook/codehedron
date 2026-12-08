@@ -7,7 +7,6 @@
  */
 
 const JS_EXTENSIONS = ['.tsx', '.ts', '.jsx', '.js', '.mjs', '.cjs'];
-const INDEX_FILES = ['index.tsx', 'index.ts', 'index.jsx', 'index.js', 'index.mjs'];
 
 /**
  * Parse tsconfig.json content and extract compilerOptions.paths.
@@ -173,6 +172,16 @@ function tryResolve(basePath, fileIndex) {
     return fileIndex.byPath.get(basePath);
   }
 
+  // Directory import resolving through a barrel index file. buildFileIndex
+  // stores index files under their EXTENSION-LESS path ("src/components/index")
+  // and records the containing directory in `barrels`, so the extension-probing
+  // loop below never matches them — directory imports like '../components'
+  // resolved to null here.
+  if (fileIndex.barrels && fileIndex.barrels.has(basePath)) {
+    const barrelFile = fileIndex.byPath.get(`${basePath}/index`);
+    if (barrelFile) return barrelFile;
+  }
+
   // Try with JS extensions
   for (const ext of JS_EXTENSIONS) {
     const candidate = basePath + ext;
@@ -181,12 +190,10 @@ function tryResolve(basePath, fileIndex) {
     }
   }
 
-  // Try as directory with index file
-  for (const indexFile of INDEX_FILES) {
-    const candidate = basePath + '/' + indexFile;
-    if (fileIndex.byPath.has(candidate)) {
-      return fileIndex.byPath.get(candidate);
-    }
+  // Try as directory with index file (keys are extension-less)
+  const indexNoExt = `${basePath}/index`;
+  if (fileIndex.byPath.has(indexNoExt)) {
+    return fileIndex.byPath.get(indexNoExt);
   }
 
   return null;

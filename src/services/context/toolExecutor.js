@@ -18,6 +18,7 @@ import usePlanRunStore from '../../stores/planRunStore';
 import useAuthStore from '../../stores/authStore';
 import { completeTaskApi } from '../planApiService';
 import { notifyFileEdited } from '../fileChangeService';
+import { validateFileImports } from './importValidator';
 import { getNodeInfo, getDependencies, findPath, searchNodes, getCommunityInfo, getCommunityNodes, searchCommunities, getLspDefinition, getLspReferences, getLspTypeInfo, getLspCallGraph, getLspOverview } from './graphQuery';
 import { computeSubAgentTools } from './toolProvider';
 import { SKILL_MANAGEMENT_TOOL_DEFS } from './skillManager';
@@ -1300,6 +1301,34 @@ function notifyFileEditedForTool(filePath, planContext, { before, after } = {}) 
   } catch { /* non-fatal */ }
 }
 
+// Soft (advisory) import check on every successful edit/write. The end-of-run
+// hard gate in planRunService is authoritative; this mid-run note exists so
+// the model can fix a hallucinated import in the very next tool call instead
+// of shipping it to the PR. Advisory on purpose: a later step of the same
+// run may legitimately create the imported module, so the note says as much.
+function importValidationNote(filePath, content, fileTree) {
+  try {
+    const runFiles = Array.from(editedFileSnapshots.keys());
+    const { errors } = validateFileImports({
+      filePath,
+      content,
+      fileTree,
+      extraFiles: runFiles,
+      tsconfigContent: repoFileContentFor('tsconfig.json'),
+      packageJsonContent: repoFileContentFor('package.json'),
+    });
+    const unresolved = errors.filter(
+      (e) => e.kind === 'unresolved' || e.kind === 'unresolved-package'
+    );
+    if (unresolved.length === 0) return '';
+    const detail = unresolved.slice(0, 5).map((e) => `- ${e.message}`).join('\n');
+    const more = unresolved.length > 5 ? `\n(and ${unresolved.length - 5} more)` : '';
+    return `\n\n[Harness import check — ADVISORY: if a later step of this run creates the module, ignore this and continue; otherwise create it with write, or fix the path, before finishing the task.]\n${detail}${more}`;
+  } catch {
+    return ''; // non-fatal
+  }
+}
+
 export async function executeTool(name, args, githubContext, fileTree = [], { runSubAgent, depth = 0, planContext, onSubAgentProgress } = {}) {
   await Promise.race([
     Promise.all([waitForContentStoreHydration(), waitForBase64StoreHydration()]),
@@ -2131,7 +2160,8 @@ export async function executeTool(name, args, githubContext, fileTree = [], { ru
       }
       const importLines = updatedLines.slice(0, 30).map((line, i) => `${i + 1}: ${line}`).join('\n');
       console.log(`[Edit] ${filePath}: replaced ${cleanedOldString.length} chars at line ${startLine} → ${newString.length} chars${hadLineNumbers ? ' (line numbers stripped)' : ''}`);
-      return { success: true, content: `${summary}${minimalNote}\n\nImports at top of file (lines 1-${Math.min(30, updatedLines.length)}):\n${importLines}\n\nContext around edit (${showStart + 1}-${showEnd}):\n${contextBlock}` };
+      const importNote = importValidationNote(filePath, updated, effectiveFileTree);
+      return { success: true, content: `${summary}${minimalNote}${importNote}\n\nImports at top of file (lines 1-${Math.min(30, updatedLines.length)}):\n${importLines}\n\nContext around edit (${showStart + 1}-${showEnd}):\n${contextBlock}` };
     }
 
     case 'write': {
@@ -2195,7 +2225,8 @@ export async function executeTool(name, args, githubContext, fileTree = [], { ru
       }
 
       console.log(`[Write] ${filePath}: wrote ${content.length} chars (persisted to store)`);
-      return { success: true, content: `Successfully wrote ${content.length} chars to ${filePath}.${newDirNote}` };
+      const importNote = importValidationNote(filePath, content, effectiveFileTree);
+      return { success: true, content: `Successfully wrote ${content.length} chars to ${filePath}.${newDirNote}${importNote}` };
     }
 
     case 'ask_user': {

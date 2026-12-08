@@ -59,12 +59,6 @@ const FEATURE_GROUPS = [
   },
 ];
 
-const AUDIENCE_CARDS = [
-  { role: 'Developers', headline: 'Understand any codebase instantly' },
-  { role: 'Product Managers', headline: 'Explore systems without reading code' },
-  { role: 'Tech Leads', headline: 'Architecture docs that stay in sync' },
-];
-
 // Full feature catalogue shown on the pre-login "Features" page.
 const FEATURES = [
   {
@@ -365,15 +359,6 @@ export const LandingPage = React.memo(({ onRegister, onTryWithoutAccount }) => {
                 ))}
               </ul>
               {group.transform && <FeatureTransform />}
-            </div>
-          ))}
-        </section>
-
-        <section className="audience-row" aria-label="Built for your team">
-          {AUDIENCE_CARDS.map((card) => (
-            <div key={card.role} className="audience-card">
-              <div className="audience-role">{card.role}</div>
-              <h2 className="audience-headline">{card.headline}</h2>
             </div>
           ))}
         </section>

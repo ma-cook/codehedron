@@ -89,14 +89,19 @@ export function buildPlanRunPrompt(plan, task, remainingTasks = []) {
   return lines.join('\n');
 }
 
-export function buildOrchestratedPlanRunPrompt(plan, task, sharedContextNote = null) {
+export function buildOrchestratedPlanRunPrompt(
+  plan,
+  task,
+  sharedContextNote = null,
+  { remainingTasks = [], previousError = null } = {}
+) {
   const lines = [
     `Execute the next task in the existing plan "${plan.title}".`,
     '',
     `Current task: ${task.text}`,
     '',
     'Instructions:',
-    '- Work only on the current task. Do not start or describe other plan tasks.',
+    '- Work only on the current task. Do not implement any other plan task.',
     '- Do not call create_plan, add_task, complete_task, or any plan editing tool.',
     '- Work incrementally: implement ONE file (or one coherent change) per turn - as soon as its design is settled, call write/edit for it, then move on to the next file in the following turn. Keep each turn\'s internal reasoning scoped to the file you are currently working on; do not plan the entire implementation in a single turn.',
     '- Read the relevant files before editing. Use the edit tool with exact current text.',
@@ -104,6 +109,29 @@ export function buildOrchestratedPlanRunPrompt(plan, task, sharedContextNote = n
     '- Do not output SEARCH/REPLACE markers in the final file content.',
     '- Do not end the run until every file of the task is written and a final summary is given.',
   ];
+  if (previousError) {
+    lines.push(
+      '',
+      `PREVIOUS ATTEMPT FAILED: ${previousError}`,
+      'The task was reset after that failure. Fix its cause in this attempt — read the relevant files first if the failure was about file contents.'
+    );
+  }
+  if (remainingTasks.length > 0) {
+    lines.push(
+      '',
+      `Later tasks in this plan (listed for AWARENESS ONLY — do not implement them):`
+    );
+    remainingTasks.forEach((item, index) => {
+      lines.push(`  ${index + 2}. ${item.text}`);
+    });
+  }
+  lines.push(
+    '',
+    'IMPORT CONTRACT:',
+    '- Every import you add must resolve to one of: (a) a file that already exists in the repository, (b) a file your current task creates in this run, or (c) an external package already listed in the repo\'s package.json.',
+    '- Never import a module that only a LATER task will create — the code would be broken until that task lands.',
+    `- When your task imports something created by an EARLIER task, use the exact path and exported name stated in that task's text.`
+  );
   if (sharedContextNote) {
     lines.push(
       '',
