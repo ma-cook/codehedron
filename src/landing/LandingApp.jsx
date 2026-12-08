@@ -216,7 +216,7 @@ function LandingApp({ onOpenSpace, onTryWithoutAccount }) {
   );
 
   const createNewSpace = useCallback(
-    async (spaceName, email, spaceType = 'diagram') => {
+    async (spaceName, email, spaceType = 'diagram', options = {}) => {
       const finalSpaceName = spaceName || newSpaceName;
 
       if (!user || !finalSpaceName.trim()) {
@@ -228,6 +228,9 @@ function LandingApp({ onOpenSpace, onTryWithoutAccount }) {
         await api.post('/api/spaces', {
           name: finalSpaceName.trim(),
           metadata: { type: spaceType },
+          // Admin-only: server ignores isHome for non-admins. The client-side
+          // isAppAdmin gate keeps the payload honest too.
+          isHome: isAppAdmin && options.isHome === true,
         });
 
         setNewSpaceName('');
@@ -248,7 +251,7 @@ function LandingApp({ onOpenSpace, onTryWithoutAccount }) {
         setIsCreatingSpace(false);
       }
     },
-    [fetchUserSpaces, newSpaceName, user]
+    [fetchUserSpaces, newSpaceName, user, isAppAdmin]
   );
 
   const handleShareSpace = useCallback(
@@ -433,6 +436,7 @@ function LandingApp({ onOpenSpace, onTryWithoutAccount }) {
       initialSpaceName: newSpaceName,
       initialEmail: sharedEmail,
       isCreating: isCreatingSpace,
+      isAdmin: isAppAdmin,
       organizationMembers: activeOrgMembers,
       currentUserId: user?.sub,
       onCancel: () => {
@@ -442,7 +446,7 @@ function LandingApp({ onOpenSpace, onTryWithoutAccount }) {
       },
       onSubmit: createNewSpace,
     }),
-    [showCreateSpacePopup, newSpaceName, sharedEmail, isCreatingSpace, createNewSpace, activeOrgMembers, user?.sub]
+    [showCreateSpacePopup, newSpaceName, sharedEmail, isCreatingSpace, createNewSpace, activeOrgMembers, user?.sub, isAppAdmin]
   );
 
   const sharePopupProps = useMemo(

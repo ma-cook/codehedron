@@ -7,6 +7,7 @@ export const CreateSpacePopup = React.memo(
     initialSpaceName = '',
     initialEmail = '',
     isCreating = false,
+    isAdmin = false,
     onCancel,
     onSubmit,
     organizationMembers,
@@ -17,6 +18,10 @@ export const CreateSpacePopup = React.memo(
     const [spaceType, setSpaceType] = useState('diagram');
     const [selectedMember, setSelectedMember] = useState(null);
     const [submitError, setSubmitError] = useState('');
+    // Admin-only: flag this space as the "Home" space showcased on the
+    // pre-login landing page. Only one space can be Home at a time — a new
+    // Home replaces the previous one (enforced server-side).
+    const [isHome, setIsHome] = useState(false);
     const spaceNameRef = useRef(null);
     const formRef = useRef(null);
 
@@ -28,6 +33,11 @@ export const CreateSpacePopup = React.memo(
       setLocalSpaceName(initialSpaceName);
       setLocalEmail(initialEmail);
     }, [initialSpaceName, initialEmail]);
+
+    // Reset the Home tick each time the popup opens
+    useEffect(() => {
+      if (show) setIsHome(false);
+    }, [show]);
 
     // Focus input when popup shows
     useEffect(() => {
@@ -69,7 +79,9 @@ export const CreateSpacePopup = React.memo(
 
       setSubmitError('');
       try {
-        await onSubmit(localSpaceName.trim(), emailToSubmit, spaceType);
+        await onSubmit(localSpaceName.trim(), emailToSubmit, spaceType, {
+          isHome: isAdmin && isHome,
+        });
       } catch (error) {
         console.error('Error submitting form:', error);
         setSubmitError(
@@ -160,6 +172,51 @@ export const CreateSpacePopup = React.memo(
                 <option value="github_control_panel">Github Control Panel</option>
               </select>
             </div>
+
+            {isAdmin && (
+              <div
+                style={{
+                  marginBottom: '15px',
+                  padding: '10px 12px',
+                  border: '1px solid #ddd',
+                  borderRadius: '4px',
+                  backgroundColor: '#fafafa',
+                }}
+              >
+                <label
+                  htmlFor="isHomeSpace"
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: '8px',
+                    fontWeight: '500',
+                    fontSize: '14px',
+                    cursor: 'pointer',
+                  }}
+                >
+                  <input
+                    id="isHomeSpace"
+                    type="checkbox"
+                    checked={isHome}
+                    onChange={(e) => setIsHome(e.target.checked)}
+                    style={{ width: '16px', height: '16px', cursor: 'pointer' }}
+                  />
+                  Home
+                </label>
+                <div
+                  style={{
+                    marginTop: '6px',
+                    fontSize: '12px',
+                    color: '#666',
+                    lineHeight: 1.45,
+                  }}
+                >
+                  Shown as the 3D backdrop on the landing page. Home spaces are
+                  public; only one space can be Home — a new Home replaces the
+                  current one.
+                </div>
+              </div>
+            )}
 
             <div style={{ marginBottom: '15px' }}>
               <label

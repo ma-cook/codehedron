@@ -1,16 +1,21 @@
 import PerspectiveGrid from './PerspectiveGrid';
 import LandingRenderController from './LandingRenderController';
+import HomeSpaceViewer from './HomeSpaceViewer';
 
 /**
- * Empty-space backdrop for the landing page.
- * A static, fixed camera over a light-grey reference lattice — no marketing
- * text, no scroll-driven camera. The landing overlays float on top.
+ * Backdrop for the landing page.
+ * A static, fixed camera over a light-grey reference lattice — the landing
+ * overlays float on top. When an admin has flagged a space as "Home" and the
+ * visitor is logged out, HomeSpaceViewer renders that space's objects and
+ * connections over the lattice (falling back to grid-only when there is no
+ * readable Home space).
  */
 const LandingScene = () => (
   <>
     <LandingRenderController />
     <ambientLight intensity={2} />
     <PerspectiveGrid />
+    <HomeSpaceViewer />
     <perspectiveCamera
       makeDefault
       fov={70}

@@ -198,6 +198,21 @@
   box-sizing: border-box;
 }
 
+/* ── Home-space 3D backdrop pass-through ─────────────────────────────────
+ * While the Home-space viewer is live (sceneStore.homeSpaceActive), the
+ * overlay stops capturing pointer events so visitors can orbit the 3D scene
+ * on canvas areas not covered by content. The centered content column keeps
+ * full interactivity: buttons/links work and wheel-over-content still scrolls
+ * the overlay (the child receives the event; the nearest scrollable ancestor
+ * scrolls even with pointer-events: none on itself). */
+.landing-page--scene-pass {
+  pointer-events: none;
+}
+
+.landing-page--scene-pass .landing-inner {
+  pointer-events: auto;
+}
+
 .landing-inner {
   width: 100%;
   max-width: 1200px;

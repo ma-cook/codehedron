@@ -3,6 +3,7 @@ import { Storage } from '@google-cloud/storage';
 import pool from '../db.js';
 import { buildSpaceSlug, uniqueSlug } from '../utils/slug.js';
 import { deleteSpaceChildren } from '../utils/spaceCleanup.js';
+import { isAppAdmin } from '../auth/admin.js';
 
 export const router = Router();
 
@@ -40,6 +41,7 @@ export function serializeSpace(row) {
     // Top-level convenience read for clients (SpacesTable renders an icon per
     // type); the authoritative value stays in metadata.type.
     type: normalizeSpaceType(row.metadata?.type),
+    isHome: row.is_home === true,
   };
 }
 
@@ -82,9 +84,19 @@ router.post('/', async (req, res) => {
       error: `Invalid space type: ${JSON.stringify(metadata.type)}. Valid types: ${VALID_SPACE_TYPES.join(', ')}`,
     });
   }
+  // "Home" (the space showcased on the pre-login landing page) is an
+  // admin-only flag. Non-admins can send it — it is silently ignored.
+  // Home spaces are forced public: pre-login visitors must be able to read
+  // them. Only one space can be Home at a time — the new Home replaces the
+  // previous one (the partial unique index is the hard backstop).
+  const wantsHome = req.body.isHome === true && isAppAdmin(req.user);
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
+
+    if (wantsHome) {
+      await client.query(`UPDATE spaces SET is_home = false WHERE is_home = true`);
+    }
 
     // Derive the URL slug from the owner's display name + the space name. The
     // uniqueness check + insert share a transaction so two concurrent creates
@@ -103,9 +115,9 @@ router.post('/', async (req, res) => {
     });
 
     const result = await client.query(
-      `INSERT INTO spaces (owner_id, name, is_public, metadata, slug)
-       VALUES ($1, $2, $3, $4, $5) RETURNING *`,
-      [userId, name, is_public || false, metadata || {}, slug]
+      `INSERT INTO spaces (owner_id, name, is_public, metadata, slug, is_home)
+       VALUES ($1, $2, $3, $4, $5, $6) RETURNING *`,
+      [userId, name, wantsHome ? true : is_public || false, metadata || {}, slug, wantsHome]
     );
     await client.query('COMMIT');
     res.status(201).json(serializeSpace(result.rows[0]));
@@ -308,3 +320,30 @@ router.delete('/:id', async (req, res) => {
     client.release();
   }
 });
+
+// GET /api/home-space — public, unauthenticated: identifies the space that is
+// currently showcased on the pre-login landing page. Returns { home: null }
+// when no Home space is assigned (or it was deleted — the flag dies with the
+// row). Mounted in index.js outside the authenticate-gated /api/spaces router
+// because anonymous visitors need it before they have credentials.
+export async function getHomeSpaceHandler(req, res) {
+  try {
+    const result = await pool.query(
+      `SELECT id, owner_id, name, slug, is_public FROM spaces WHERE is_home = true LIMIT 1`
+    );
+    const row = result.rows[0];
+    if (!row) return res.json({ home: null });
+    res.json({
+      home: {
+        id: row.id,
+        ownerId: row.owner_id,
+        name: row.name,
+        slug: row.slug,
+        isPublic: row.is_public,
+      },
+    });
+  } catch (err) {
+    console.error('Get home space error:', err);
+    res.status(500).json({ error: 'Failed to resolve home space' });
+  }
+}

@@ -1,5 +1,6 @@
 import React, { useRef } from 'react';
 import { useLandingThemeVars } from '../landingTheme';
+import useSceneStore from '../../stores/sceneStore';
 
 const HERO_BULLETS = [
   'Auto-scan any GitHub repository into a 3D map',
@@ -278,9 +279,18 @@ export function LandingFeatures({ onBack, onRegister, onTryWithoutAccount }) {
 export const LandingPage = React.memo(({ onRegister, onTryWithoutAccount }) => {
   const scrollRef = useRef(null);
   const themeVars = useLandingThemeVars();
+  // When the Home-space 3D backdrop is live, the overlay container stops
+  // capturing pointer events so visitors can orbit the scene on exposed
+  // canvas areas; the content column keeps its own interactivity (buttons,
+  // scroll) via the .landing-page--scene-pass rules.
+  const homeSceneActive = useSceneStore((s) => s.homeSpaceActive);
 
   return (
-    <div className="landing-page" style={themeVars} ref={scrollRef}>
+    <div
+      className={`landing-page${homeSceneActive ? ' landing-page--scene-pass' : ''}`}
+      style={themeVars}
+      ref={scrollRef}
+    >
       <div className="landing-inner">
         <section className="hero" aria-labelledby="landing-hero-title">
           <div className="hero-copy">

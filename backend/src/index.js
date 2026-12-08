@@ -61,7 +61,7 @@ import { router as authRouter } from './auth/handlers.js';
 app.use('/api/auth', authRouter);
 
 // Protected API routes
-import { router as spacesRouter, getSpaceHandler } from './api/spaces.js';
+import { router as spacesRouter, getSpaceHandler, getHomeSpaceHandler } from './api/spaces.js';
 import { router as objectsRouter } from './api/objects.js';
 import { router as connectionsRouter } from './api/connections.js';
 import { router as cellsRouter } from './api/cells.js';
@@ -90,6 +90,10 @@ import { router as feedbackRouter } from './api/feedback.js';
 app.use('/api/users', authenticate, usersRouter);
 
 app.get('/api/spaces/:id', optionalAuth, getSpaceHandler);
+
+// Public: which space is showcased on the pre-login landing page (no auth —
+// anonymous visitors resolve it before they have credentials).
+app.get('/api/home-space', optionalAuth, getHomeSpaceHandler);
 app.use('/api/spaces', authenticate, spacesRouter);
 app.use('/api/spaces/:spaceId/objects', optionalAuth, requireSpaceReadAccess, objectsRouter);
 app.use('/api/spaces/:spaceId/connections', optionalAuth, requireSpaceReadAccess, connectionsRouter);
