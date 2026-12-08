@@ -16,9 +16,9 @@ import {
   runRepositoryScan,
   isTextAssetPath,
 } from '../shared/scanCore';
-// Merge utilities live in src/shared/merfolkMerge.js (a pure, dependency-free
+// Merge utilities live in src/shared/faerieMerge.js (a pure, dependency-free
 // module) so the backend scanner can produce identical diff-only rescan output.
-import { mergeMerfolkMarkdown } from '../shared/merfolkMerge';
+import { mergeFaerieMarkdown } from '../shared/faerieMerge';
 
 // GitHub API base URL
 const GITHUB_API_BASE = 'https://api.github.com';
@@ -729,7 +729,7 @@ export const scanRepositoryAndGenerateDiagram = async (
 
 // ─── Rescan / Incremental Update Helpers ───────────────────────────────────
 
-export { mergeMerfolkMarkdown } from '../shared/merfolkMerge';
+export { mergeFaerieMarkdown } from '../shared/faerieMerge';
 
 /**
  * Rescan a repository for changes since the last known commit.
@@ -810,7 +810,7 @@ export const rescanRepositoryForChanges = async (
   // 6. Merge into existing markdown (or use the new markdown as-is)
   let mergedMarkdown;
   if (existingMarkdown) {
-    mergedMarkdown = mergeMerfolkMarkdown(existingMarkdown, newMerfolkMarkdown);
+    mergedMarkdown = mergeFaerieMarkdown(existingMarkdown, newMerfolkMarkdown);
   } else {
     mergedMarkdown = newMerfolkMarkdown;
   }

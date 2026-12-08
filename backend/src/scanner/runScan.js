@@ -13,7 +13,7 @@
  */
 
 import { runRepositoryScan, detectRepoType } from '../../../src/shared/scanCore.js';
-import { mergeMerfolkMarkdown } from '../../../src/shared/merfolkMerge.js';
+import { mergeFaerieMarkdown } from '../../../src/shared/faerieMerge.js';
 import { GithubClient, DiffTooLargeError, classifyFileType } from './githubClient.js';
 import { tsScan } from './tsScanner.js';
 import { runTypeScriptAnalysis } from './tsAnalyzer.js';
@@ -170,7 +170,7 @@ export async function runBackgroundRescan({
   });
 
   emit(90, 'Merging rescan additions into existing diagram...');
-  const mergedMarkdown = mergeMerfolkMarkdown(existingMarkdown, result.markdown);
+  const mergedMarkdown = mergeFaerieMarkdown(existingMarkdown, result.markdown);
 
   return {
     ...result,

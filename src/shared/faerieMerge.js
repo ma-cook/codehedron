@@ -1,5 +1,5 @@
 /**
- * merfolkMerge.js — pure, browser-agnostic merfolk markdown merge utilities.
+ * faerieMerge.js — pure, browser-agnostic Faerie markdown merge utilities.
  *
  * Extracted from src/services/githubRepoService.js so the backend scanner can
  * apply diff-only rescan merges in Node without pulling in any DOM/browser
@@ -7,12 +7,12 @@
  */
 
 /**
- * Extract node IDs from a merfolk markdown string.
+ * Extract node IDs from a Faerie markdown string.
  * Matches node declarations like  ID{Component: ...}, ID[Function: ...], etc.
- * @param {string} markdown - Merfolk markdown (may include code fences)
+ * @param {string} markdown - Faerie markdown (may include code fences)
  * @returns {Set<string>} - Set of node ID strings
  */
-export const extractMerfolkNodeIds = (markdown) => {
+export const extractFaerieNodeIds = (markdown) => {
   const nodeIds = new Set();
   // ```faerie (new) or ```merfolk (legacy) diagram blocks; optional title
   // may follow the fence language.
@@ -28,13 +28,13 @@ export const extractMerfolkNodeIds = (markdown) => {
 };
 
 /**
- * Filter new merfolk content so that only truly new node declarations are kept.
+ * Filter new Faerie content so that only truly new node declarations are kept.
  * All connection/arrow lines and comments are always kept.
- * @param {string} newContent - Raw merfolk content (without fences)
+ * @param {string} newContent - Raw Faerie content (without fences)
  * @param {Set<string>} existingIds - Node IDs already present in the diagram
- * @returns {string} - Filtered merfolk content
+ * @returns {string} - Filtered Faerie content
  */
-export const filterNewMerfolkNodes = (newContent, existingIds) => {
+export const filterNewFaerieNodes = (newContent, existingIds) => {
   const lines = newContent.split('\n');
   const kept = [];
   const nodePattern = /^(\w+)(?:\{|\[\[|\[|\(\(|<)/;
@@ -57,11 +57,11 @@ export const filterNewMerfolkNodes = (newContent, existingIds) => {
 };
 
 /**
- * Strip duplicate node declarations from raw merfolk content (no fences).
+ * Strip duplicate node declarations from raw Faerie content (no fences).
  * Keeps the first occurrence of each node ID; later declarations are dropped.
  * Connection lines, comments, and blank lines pass through unchanged.
  */
-export const deduplicateMerfolkNodes = (content) => {
+export const deduplicateFaerieNodes = (content) => {
   const lines = content.split('\n');
   const kept = [];
   const seenIds = new Set();
@@ -80,13 +80,13 @@ export const deduplicateMerfolkNodes = (content) => {
 };
 
 /**
- * Merge newly generated merfolk entries into an existing merfolk markdown.
+ * Merge newly generated Faerie entries into an existing Faerie markdown.
  * Duplicate node declarations (by ID) are stripped; new connections are appended.
- * @param {string} existingMarkdown - The full existing merfolk markdown (with fences)
- * @param {string} newMarkdown - The newly generated merfolk markdown (with fences)
- * @returns {string} - Merged merfolk markdown (single code block)
+ * @param {string} existingMarkdown - The full existing Faerie markdown (with fences)
+ * @param {string} newMarkdown - The newly generated Faerie markdown (with fences)
+ * @returns {string} - Merged Faerie markdown (single code block)
  */
-export const mergeMerfolkMarkdown = (existingMarkdown, newMarkdown) => {
+export const mergeFaerieMarkdown = (existingMarkdown, newMarkdown) => {
   // Accept both fences (optional title) on input; merged output is emitted
   // as ```faerie.
   const extractContent = (md) =>
@@ -98,10 +98,10 @@ export const mergeMerfolkMarkdown = (existingMarkdown, newMarkdown) => {
 
   // Deduplicate existing content first (may have accumulated duplicates
   // from previous rescans before the merge fix).
-  const cleanExisting = deduplicateMerfolkNodes(existingContent);
+  const cleanExisting = deduplicateFaerieNodes(existingContent);
 
-  const existingIds = extractMerfolkNodeIds(existingMarkdown);
-  const filteredNew = filterNewMerfolkNodes(newRawContent, existingIds);
+  const existingIds = extractFaerieNodeIds(existingMarkdown);
+  const filteredNew = filterNewFaerieNodes(newRawContent, existingIds);
 
   // Only append if there is actual new content after filtering
   const trimmed = filteredNew.replace(/^[\s%]*$/gm, '').trim();

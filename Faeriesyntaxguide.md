@@ -6,21 +6,21 @@ Faerie (formerly Merfolk) is a 3D relational diagram language used to represent 
 
 ## Current naming / compatibility
 
-- **Name:** "Merfolk" has been renamed to **Faerie**. Some code identifiers/storage keys still use `merfolk` for backward/runtime compatibility.
+- **Name:** "Merfolk" has been renamed to **Faerie**. Code identifiers referenced by this guide (extractor, merge utilities, 2D renderers) now use `faerie` naming. Two data-compatibility exceptions remain: the persisted `merfolkData` metadata field on objects, and legacy `merfolk:diagram` ContentStore keys from older sessions — the latter are migrated to `faerie:diagram` automatically on load.
 - **Fence (current runtime):** parser/scanner/layout workers match fenced code blocks starting with ```faerie (optional title: ```faerie "Title"). The legacy ```merfolk fence is still accepted so previously saved markdown keeps parsing.
 - **Scanner output:** repository/runtime scan output is emitted as a ```faerie code block.
 - **Diagram storage/index key (current runtime):** the full diagram is stored/indexed as `faerie:diagram` (tagged `architecture`, `faerie`, `diagram`).
-- **Dedicated extractor:** `src/services/merfolkExtractor.js` extracts ```faerie and legacy ```merfolk blocks from text.
+- **Dedicated extractor:** `src/services/faerieExtractor.js` extracts ```faerie and legacy ```merfolk blocks from text.
 
 ## Current capabilities (runtime)
 
 - **Parsing/validation:** `MarkdownProcessor` extracts ```faerie blocks, validates syntax, and builds graphs (`src/lib/3d-ast/utils/markdown-processor.ts`, `parser/mermaid-parser.ts`, `parser/ast-builder.ts`).
 - **Node/edge model:** typed nodes + typed connections + flow paths + metadata/properties; duplicate node IDs are skipped with a warning; unknown connection targets produce validation warnings (non-fatal).
 - **Layout/render pipeline:** `MarkdownDiagramService` parses diagrams, computes layout (worker when available, main-thread fallback), creates/updates 3D objects, creates connections, hydrates `diagramStore` for the 2D view, and persists connections/objects (`src/services/markdownDiagram/*`).
-- **2D/3D cross-reference:** diagram store keeps graphs, hierarchy, connection tags, and node-to-object ID map; 2D node/edge types include merfolk/merfolkContainer renderers.
-- **Rescan merge:** `mergeMerfolkMarkdown` dedupes existing node IDs, filters duplicate new nodes, and appends only new additions under a `%% === Rescan Additions ===` section (`src/shared/merfolkMerge.js`).
+- **2D/3D cross-reference:** diagram store keeps graphs, hierarchy, connection tags, and node-to-object ID map; 2D node/edge types include faerie/faerieContainer renderers.
+- **Rescan merge:** `mergeFaerieMarkdown` dedupes existing node IDs, filters duplicate new nodes, and appends only new additions under a `%% === Rescan Additions ===` section (`src/shared/faerieMerge.js`).
 - **Content indexing for LLM:** full diagram is upserted into ContentStore as `faerie:diagram` (chunked/indexed) and scene nodes as `scene:<nodeId>` entries (`src/workers/contentStoreWorker.js`).
-- **LLM retrieval:** `architecture-map` skill reads `faerie:diagram` (truncated excerpt injected into prompt context); chat/scan flows can wrap/ingest merfolk blocks.
+- **LLM retrieval:** `architecture-map` skill reads `faerie:diagram` (truncated excerpt injected into prompt context); chat/scan flows can wrap/ingest Faerie blocks.
 
 ---
 

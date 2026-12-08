@@ -11,7 +11,7 @@
 
 import { getMarkdownLayoutWorker } from '../workers/markdownLayoutWorkerClient';
 import { markdownDiagramService } from './markdownDiagramService';
-import { extractMerfolkBlocks } from './merfolkExtractor';
+import { extractFaerieBlocks } from './faerieExtractor';
 import useDiagramStore from '../stores/diagramStore';
 
 /**
@@ -24,7 +24,7 @@ import useDiagramStore from '../stores/diagramStore';
  *          reports the full diagram size.
  */
 export async function renderMerfolkMarkdownToScene(markdown, spaceId, user) {
-  const blocks = extractMerfolkBlocks(markdown);
+  const blocks = extractFaerieBlocks(markdown);
   if (!blocks || blocks.length === 0) {
     return { success: false, objectsCreated: 0, connectionsCreated: 0 };
   }

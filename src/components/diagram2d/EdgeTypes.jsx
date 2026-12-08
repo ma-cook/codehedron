@@ -69,7 +69,7 @@ function getMarkerEnd(connectionType) {
 
 // PERF: Label base styles are injected as a CSS rule so each edge label only
 // needs a tiny inline `transform` — no object spread per render.
-const LABEL_CSS_CLASS = 'merfolk-edge-label';
+const LABEL_CSS_CLASS = 'faerie-edge-label';
 if (typeof document !== 'undefined') {
   const tag = document.createElement('style');
   tag.textContent = `.${LABEL_CSS_CLASS}{position:absolute;pointer-events:all;background:var(--panel-bg);border:1px solid var(--panel-border);border-radius:3px;padding:2px 6px;font-size:10px;color:var(--panel-text);white-space:nowrap;max-width:200px;overflow:hidden;text-overflow:ellipsis}`;
@@ -97,7 +97,7 @@ function getUnselectedStyle(base) {
   return s;
 }
 
-function MerfolkEdge({
+function FaerieEdge({
   id,
   sourceX,
   sourceY,
@@ -191,10 +191,10 @@ export function EdgeMarkerDefs() {
 // Exports
 // ---------------------------------------------------------------------------
 
-export const MerfolkEdgeMemo = memo(MerfolkEdge);
+export const FaerieEdgeMemo = memo(FaerieEdge);
 
 export const customEdgeTypes = {
-  merfolk: MerfolkEdgeMemo,
+  faerie: FaerieEdgeMemo,
 };
 
 export { FLOW_PATH_COLORS, flowPathColor };

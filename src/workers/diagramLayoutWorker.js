@@ -390,7 +390,7 @@ function layoutNodes(nodesEntries, connections, hierarchy, _filter) {
       y: pos.y,
       width: size.width,
       height: size.height,
-      merfolkType: nodeData?.type || 'function',
+      faerieType: nodeData?.type || 'function',
       name: nodeData?.name || id,
       isCompound: !!(contained && contained.size > 0),
     });

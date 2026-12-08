@@ -1,7 +1,7 @@
 import { memo } from 'react';
 
 // ---------------------------------------------------------------------------
-// Color / shape config per Merfolk node type
+// Color / shape config per Faerie node type
 // ---------------------------------------------------------------------------
 
 const TYPE_STYLES = {
@@ -276,10 +276,10 @@ const DEFAULT_CONTAINER_STYLES = buildContainerStyles(DEFAULT_STYLE);
 // Shared node renderer
 // ---------------------------------------------------------------------------
 
-function MerfolkNode({ data, selected }) {
-  const merfolkType = data.merfolkType || 'function';
-  const cfg = TYPE_STYLES[merfolkType] || DEFAULT_STYLE;
-  const styles = PRECOMPUTED_NODE[merfolkType] || DEFAULT_NODE_STYLES;
+function FaerieNode({ data, selected }) {
+  const faerieType = data.faerieType || 'function';
+  const cfg = TYPE_STYLES[faerieType] || DEFAULT_STYLE;
+  const styles = PRECOMPUTED_NODE[faerieType] || DEFAULT_NODE_STYLES;
 
   return (
     <div style={selected ? styles.wrapperSelected : styles.wrapperDefault}>
@@ -294,9 +294,9 @@ function MerfolkNode({ data, selected }) {
 // ---------------------------------------------------------------------------
 
 function ContainerNode({ data }) {
-  const merfolkType = data.merfolkType || 'component';
-  const cfg = TYPE_STYLES[merfolkType] || DEFAULT_STYLE;
-  const styles = PRECOMPUTED_CONTAINER[merfolkType] || DEFAULT_CONTAINER_STYLES;
+  const faerieType = data.faerieType || 'component';
+  const cfg = TYPE_STYLES[faerieType] || DEFAULT_STYLE;
+  const styles = PRECOMPUTED_CONTAINER[faerieType] || DEFAULT_CONTAINER_STYLES;
 
   return (
     <div style={styles.outer}>
@@ -312,12 +312,12 @@ function ContainerNode({ data }) {
 // Exports — keyed by React Flow node `type` string
 // ---------------------------------------------------------------------------
 
-export const MerfolkNodeMemo = memo(MerfolkNode);
+export const FaerieNodeMemo = memo(FaerieNode);
 export const ContainerNodeMemo = memo(ContainerNode);
 
 export const customNodeTypes = {
-  merfolk: MerfolkNodeMemo,
-  merfolkContainer: ContainerNodeMemo,
+  faerie: FaerieNodeMemo,
+  faerieContainer: ContainerNodeMemo,
 };
 
 export { TYPE_STYLES, DEFAULT_STYLE };

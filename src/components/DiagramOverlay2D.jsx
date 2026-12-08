@@ -101,11 +101,11 @@ function buildReactFlowNodes(nodePositions, hierarchy) {
 
     const node = {
       id: nodeId,
-      type: isCompound ? 'merfolkContainer' : 'merfolk',
+      type: isCompound ? 'faerieContainer' : 'faerie',
       position: { x: relX, y: relY },
       data: {
         label: pos.name || nodeId,
-        merfolkType: pos.merfolkType || 'function',
+        faerieType: pos.faerieType || 'function',
       },
       initialWidth: width,
       initialHeight: height,
@@ -132,7 +132,7 @@ function buildReactFlowEdges(edgeRoutes) {
     id: edgeId,
     source: route.sourceId,
     target: route.targetId,
-    type: 'merfolk',
+    type: 'faerie',
     selectable: false,
     interactionWidth: 0,
     data: {
@@ -243,7 +243,7 @@ for (const [type, color] of MINIMAP_COLOR_ENTRIES) {
 }
 
 function minimapNodeColor(node) {
-  return MINIMAP_COLORS[node.data?.merfolkType] || '#9e9e9e';
+    return MINIMAP_COLORS[node.data?.faerieType] || '#9e9e9e';
 }
 
 // ---------------------------------------------------------------------------

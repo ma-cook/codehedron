@@ -11,7 +11,7 @@ import { saveScanSession, loadScanSession } from '../services/scanJobSession';
 import { buildZenMessages, buildCodeGenMessages, fetchRepoContext, populateContentStoreWorker, getProviderCooldownRemainingMs } from '../services/zenService';
 import { sendWithRetrieval, getContentStore, waitForContentStoreHydration } from '../services/context';
 import { getEditedFileSnapshots } from '../services/context/toolExecutor';
-import { extractMerfolkBlocks } from '../services/merfolkExtractor';
+import { extractFaerieBlocks } from '../services/faerieExtractor';
 import { enrichPlanMerfolk } from '../services/planMerfolkEnricher';
 import { extractCodeBlocks } from '../services/codeExtractor';
 import useObjectsStore from '../stores/objectsStore';
@@ -1077,7 +1077,7 @@ const SpaceChat = ({ spaceId, user, isOpen, onClose, onCreateObject, onDiagramGe
       // Plan tasks are managed via plan tools (create_plan, add_task, etc.)
       // which write directly to the plan store. No need to save to text objects.
 
-      const blocks = extractMerfolkBlocks(finalText);
+      const blocks = extractFaerieBlocks(finalText);
 
       // Keep whatever the user actually saw: prefer the canonical final text,
       // but never end up with an empty bubble (and lost output) when the run
