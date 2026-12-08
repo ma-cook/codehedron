@@ -1,5 +1,6 @@
 import { safeSetItem, safeGetItem, safeRemoveItem } from './utils/safeLocalStorage';
 import { io } from 'socket.io-client';
+import { getGuestSocketToken } from './services/guestSocketService';
 
 const API_BASE = import.meta.env.VITE_API_URL || 'http://localhost:8080';
 const WS_URL = import.meta.env.VITE_WS_URL || API_BASE;
@@ -110,7 +111,7 @@ export async function api(path, options = {}) {
             const text = await res.text();
             return text ? JSON.parse(text) : null;
           }
-        } catch {}
+        } catch { /* anonymous retry failed — fall through to logout */ }
       }
       window.dispatchEvent(new CustomEvent('auth:logout'));
       throw new Error('Session expired');
@@ -124,7 +125,7 @@ export async function api(path, options = {}) {
         const text = await resNoAuth.text();
         return text ? JSON.parse(text) : null;
       }
-    } catch {}
+    } catch { /* anonymous retry failed — surface the original 401 */ }
   }
 
   if (res.status === 304) {
@@ -147,11 +148,72 @@ api.delete = (path, opts) => api(path, { ...opts, method: 'DELETE' });
 
 let socket = null;
 let socketCallbacks = new Map();
+// Anonymous-visitor socket: while a guest token is being minted, emissions
+// are buffered and flushed on connect; callbacks registered via onSocket
+// are stored in socketCallbacks and replayed onto the socket at creation.
+let guestConnecting = false;
+let guestPendingEmits = [];
+
+function attachStoredCallbacks(s) {
+  socketCallbacks.forEach((callback, key) => {
+    if (!key.startsWith('event:')) return;
+    s.on(key.slice('event:'.length), callback);
+  });
+}
+
+async function connectAsGuest() {
+  if (guestConnecting) return;
+  guestConnecting = true;
+  try {
+    const guestToken = await getGuestSocketToken();
+    if (!guestToken) return;
+
+    const globalIo = window.__SOCKET_IO__?.io;
+    const ioImpl = globalIo || io;
+    if (!ioImpl) return;
+
+    const s = ioImpl(WS_URL, {
+      auth: { token: guestToken },
+      transports: ['websocket'],
+      reconnection: true,
+      reconnectionDelay: 1000,
+      reconnectionAttempts: 20,
+    });
+    s._isGuestSocket = true;
+    socket = s;
+
+    attachStoredCallbacks(s);
+    s.on('connect', () => {
+      const pending = guestPendingEmits;
+      guestPendingEmits = [];
+      for (const [event, data] of pending) s.emit(event, data);
+    });
+    s.on('connect_error', async (err) => {
+      if (!/auth|token/i.test(err.message)) return;
+      // Guest tokens expire after 1h — force a fresh mint and reconnect.
+      const fresh = await getGuestSocketToken(true);
+      if (fresh) {
+        s.auth = { token: fresh };
+        s.connect();
+      }
+    });
+    s.connect();
+  } finally {
+    guestConnecting = false;
+  }
+}
 
 export function getSocket() {
   if (socket) return socket;
   loadTokens();
-  if (!accessToken) return null;
+  if (!accessToken) {
+    // Anonymous visitor (e.g. viewing a public space): mint a guest token
+    // and connect the websocket for it. Callers see null until it lands —
+    // the same value they already handle — and buffered emissions/stored
+    // callbacks are flushed on connect.
+    connectAsGuest();
+    return null;
+  }
 
   const globalIo = window.__SOCKET_IO__?.io;
   const ioImpl = globalIo || io;
@@ -165,8 +227,10 @@ export function getSocket() {
     reconnectionAttempts: 20,
   });
 
+  attachStoredCallbacks(socket);
+
   socket.on('connect_error', async (err) => {
-    if (err.message.includes('auth') && refreshToken) {
+    if (/auth|token/i.test(err.message) && refreshToken) {
       try {
         const newToken = await refreshAccessToken();
         socket.auth = { token: newToken };
@@ -196,6 +260,7 @@ export function disconnectSocket() {
     socket.disconnect();
     socket = null;
   }
+  guestPendingEmits = [];
 }
 
 export function onSocket(event, callback) {
@@ -210,5 +275,14 @@ export function onSocket(event, callback) {
 
 export function emitSocket(event, data) {
   const s = getSocket();
-  if (s?.connected) s.emit(event, data);
+  if (s?.connected) {
+    s.emit(event, data);
+    return;
+  }
+  // While the anonymous visitor's guest socket is still connecting, buffer
+  // the emission and flush it on connect — previously these were silently
+  // dropped (e.g. guest presence and chat joins at mount time).
+  if (!accessToken && (!s || !s.connected)) {
+    if (guestPendingEmits.length < 50) guestPendingEmits.push([event, data]);
+  }
 }

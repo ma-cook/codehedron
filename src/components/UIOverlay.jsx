@@ -841,7 +841,10 @@ const UIOverlay = ({
   // windows (no archive entry, no "+ new window" nesting). On first open it
   // cascades off the primary window's layout so the two don't overlap.
   const handleToggleGroupChat = useCallback(() => {
-    if (!currentSpaceId || chatLocked) return;
+    // Any visitor with an open space can use the group chat — anonymous
+    // users participate as guests (guest socket token + server-side guest
+    // identity). Only the AI chat requires sign-in.
+    if (!currentSpaceId) return;
     setGroupChatOpen((open) => {
       if (open) return false;
       const layouts = useChatWindowStore.getState().layouts;
@@ -854,7 +857,7 @@ const UIOverlay = ({
       }
       return true;
     });
-  }, [currentSpaceId, chatLocked, cascadeWindowLayout]);
+  }, [currentSpaceId, cascadeWindowLayout]);
 
   // AI button on an SVG plane (SvgPlaneUI) — open the primary chat in code
   // mode, pre-configured for the plane's saved SVG file. The event detail
@@ -2066,16 +2069,15 @@ const UIOverlay = ({
               )}
               <button
                 type="button"
-                className={`shape-button chat-group-main${chatLocked ? ' shape-button--locked' : ''}${groupChatOpen && !chatLocked ? ' shape-button--active' : ''}`}
+                className={`shape-button chat-group-main${groupChatOpen ? ' shape-button--active' : ''}`}
                 onClick={() => {
-                  if (chatLocked) {
-                    setChatTooltipVisible((v) => !v);
-                    return;
-                  }
+                  // Group chat is open to every visitor of an open space —
+                  // anonymous users join as guests (server-side guest
+                  // identity). Only the ✦ AI chat requires sign-in.
                   handleToggleGroupChat();
                 }}
-                title={chatLocked ? 'login to access the chat window' : 'Group chat'}
-                aria-label={chatLocked ? 'login to access the chat window' : 'Group chat'}
+                title={chatLocked ? 'Group chat (guests welcome)' : 'Group chat'}
+                aria-label={chatLocked ? 'Group chat (guests welcome)' : 'Group chat'}
                 aria-pressed={groupChatOpen}
               >
                 💬
@@ -2120,7 +2122,7 @@ const UIOverlay = ({
           variant="group"
           spaceId={currentSpaceId}
           user={user}
-          isOpen={groupChatOpen && !chatLocked}
+          isOpen={groupChatOpen}
           onClose={handleGroupChatClose}
           onCreateObject={onCreateObject}
           onDiagramGenerated={handleChatDiagramGenerated}

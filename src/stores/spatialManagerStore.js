@@ -261,6 +261,13 @@ const useSpatialManagerStore = create((set, get) => ({
 
     const ownerUserId = window.currentSpaceOwner || user?.uid;
     if (!ownerUserId) return [];
+    // Anonymous visitors (e.g. viewing a public space) are read-only: the
+    // server rejects anonymous cell creation, and a cell that was never
+    // created cannot hold objects — so missing cells are reported as
+    // loaded-empty instead of being POSTed (and instead of tripping the
+    // failure circuit breaker with 401s when panning into unexplored
+    // regions).
+    const readOnlyViewer = !user;
 
     // Apply conservative batch limits
     const availableSlots = state.MAX_CONCURRENT_LOADS - state.loadingCells.size;
@@ -322,7 +329,7 @@ const useSpatialManagerStore = create((set, get) => ({
       const CELL_LOAD_TIMEOUT_MS = 30000;
       const TIMED_OUT = Symbol('cell-load-timeout');
       results = await Promise.race([
-        createCellsBatch(ownerUserId, currentSpaceId, cellsToLoadNow),
+        createCellsBatch(ownerUserId, currentSpaceId, cellsToLoadNow, { readOnly: readOnlyViewer }),
         new Promise((resolve) =>
           setTimeout(() => resolve(TIMED_OUT), CELL_LOAD_TIMEOUT_MS)
         ),

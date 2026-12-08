@@ -130,11 +130,14 @@ router.post('/', async (req, res) => {
   }
 });
 
-// Translate a human-readable slug into the canonical space UUID. Declared
-// before `/:id` so the literal path wins. Minimal, non-owner-scoped metadata:
-// the slug is the shareable capability, and the caller (browser) still needs
-// its own credentials for the space's actual data routes.
-router.get('/resolve/:slug', async (req, res) => {
+// Translate a human-readable slug into the canonical space UUID. Minimal,
+// non-owner-scoped metadata: the slug is the shareable capability, and the
+// caller (browser) still needs its own credentials for the space's actual
+// data routes. Exported and mounted with optionalAuth in index.js BEFORE the
+// authenticate-guarded router so anonymous visitors can resolve open-space
+// share links — previously this lived inside the auth router and 401'd the
+// token-less, dead-ending the anonymous slug URL flow.
+export async function resolveSpaceSlugHandler(req, res) {
   try {
     const result = await pool.query(
       `SELECT id, owner_id, name, is_public, metadata
@@ -157,7 +160,7 @@ router.get('/resolve/:slug', async (req, res) => {
     console.error('Resolve space error:', err);
     res.status(500).json({ error: 'Failed to resolve space' });
   }
-});
+}
 
 export async function getSpaceHandler(req, res) {
   // A presented-but-invalid token must surface as 401, not as "Space not

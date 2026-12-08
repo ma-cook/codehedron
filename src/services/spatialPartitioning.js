@@ -252,11 +252,20 @@ export const createCell = async (userId, spaceId, cellX, cellY, cellZ) => {
  * @param {string} userId - User ID (or space owner ID)
  * @param {string} spaceId - Space ID
  * @param {Array} cellCoordsList - Array of {x, y, z} cell coordinates
+ * @param {Object} [options]
+ * @param {boolean} [options.readOnly=false] - Anonymous viewer mode: never
+ *   POST cells (server rejects anonymous writes). Missing cells are reported
+ *   as loaded-empty — a cell that was never created cannot hold objects, so
+ *   there is nothing to fetch and nothing to retry.
  * @returns {Promise<Array>} - Array of success status for each cell
  */
-export const createCellsBatch = async (userId, spaceId, cellCoordsList) => {
+export const createCellsBatch = async (userId, spaceId, cellCoordsList, { readOnly = false } = {}) => {
   if (!userId || !spaceId || !cellCoordsList?.length) {
     return [];
+  }
+
+  if (readOnly) {
+    return cellCoordsList.map(() => true);
   }
 
   // Limit batch size for conservative performance

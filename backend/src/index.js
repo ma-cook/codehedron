@@ -61,7 +61,7 @@ import { router as authRouter } from './auth/handlers.js';
 app.use('/api/auth', authRouter);
 
 // Protected API routes
-import { router as spacesRouter, getSpaceHandler, getHomeSpaceHandler } from './api/spaces.js';
+import { router as spacesRouter, getSpaceHandler, getHomeSpaceHandler, resolveSpaceSlugHandler } from './api/spaces.js';
 import { router as objectsRouter } from './api/objects.js';
 import { router as connectionsRouter } from './api/connections.js';
 import { router as cellsRouter } from './api/cells.js';
@@ -90,6 +90,14 @@ import { router as feedbackRouter } from './api/feedback.js';
 app.use('/api/users', authenticate, usersRouter);
 
 app.get('/api/spaces/:id', optionalAuth, getSpaceHandler);
+
+// Slug → UUID translation is a public capability: share links carry the
+// slug, and anonymous visitors must resolve them BEFORE they can load the
+// space (every downstream read route already admits anonymous users on
+// public spaces via optionalAuth + canReadSpace). Registered BEFORE the
+// authenticate-guarded spacesRouter — a two-segment path would otherwise
+// fall through to it and 401 the token-less.
+app.get('/api/spaces/resolve/:slug', optionalAuth, resolveSpaceSlugHandler);
 
 // Public: which space is showcased on the pre-login landing page (no auth —
 // anonymous visitors resolve it before they have credentials).

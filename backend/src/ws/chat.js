@@ -42,9 +42,19 @@ export function registerChatHandlers(io, socket) {
   // chat:leave is intentionally a no-op (signaling:leave handles real departures).
   socket.on('chat:leave', () => {});
 
-  socket.on('chat:message', async ({ spaceId, text }) => {
+  socket.on('chat:message', async ({ spaceId, text, guestId }) => {
     if (!spaceId || !text) return;
-    const userId = socket.user?.sub || socket.guest?.sub;
+    // Guests may attach their locally-generated id (guest_<timestamp>_<rand>)
+    // so the browser recognizes its own rows: the client's own-row check
+    // compares msg.userId against its sessionStorage guest id, not the JWT
+    // sub the socket was minted with. Only honored for guest sockets, and
+    // only with the guest_ prefix — a real user's identity always comes from
+    // their JWT.
+    const clientGuestId =
+      socket.isGuest && typeof guestId === 'string' && /^guest_[a-z0-9_]+$/i.test(guestId)
+        ? guestId.slice(0, 64)
+        : null;
+    const userId = clientGuestId || socket.user?.sub || socket.guest?.sub;
     const name = socket.user?.name || (socket.isGuest ? 'Guest' : socket.guest?.name) || 'Anonymous';
     const photo = socket.user?.picture || socket.guest?.picture || null;
 

@@ -941,7 +941,12 @@ const SpaceChat = ({ spaceId, user, isOpen, onClose, onCreateObject, onDiagramGe
     if (!text || !spaceId) return;
     setSending(true);
     try {
-      emitSocket('chat:message', { spaceId, text });
+      // Guests attach their local guest id so their own rows come back with
+      // a matching user_id (the server stores it for guest sockets); real
+      // users are identified server-side from their JWT.
+      const payload = { spaceId, text };
+      if (!user) payload.guestId = ownPresenceId;
+      emitSocket('chat:message', payload);
       setInput('');
       isNearBottomRef.current = true;
       markSignificant();
@@ -950,8 +955,7 @@ const SpaceChat = ({ spaceId, user, isOpen, onClose, onCreateObject, onDiagramGe
     } finally {
       setSending(false);
     }
-  // eslint-disable-next-line react-hooks/exhaustive-deps -- extra dep is a deliberate cache-invalidation key; not referenced in the body by design
-  }, [input, spaceId, user, markSignificant]);
+  }, [input, spaceId, user, ownPresenceId, markSignificant]);
 
   // Plan-mode message writes: bound windows commit through the shared
   // per-plan store so every window on the plan sees the same transcript;

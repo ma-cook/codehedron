@@ -220,9 +220,11 @@ const FaqPage = ({ onClose }) => (
           <p>
             Open the ✦ Chat &amp; AI button near the lower-left tools panel. It
             opens the AI chat straight in Plan mode; switch to Code from the
-            tabs in the chat header. The ◎ Group chat button directly beneath
-            opens the space-wide group chat in its own window. Chat requires a
-            logged-in account; anonymous visitors see locked chat buttons.
+            tabs in the chat header. The 💬 Group chat button directly beneath
+            opens the space-wide group chat in its own window — group chat is
+            open to everyone in the space, and anonymous visitors join as
+            guests. The ✦ AI chat requires a signed-in account with an LLM
+            provider key.
           </p>
           <StepList
             items={[
