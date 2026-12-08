@@ -62,8 +62,11 @@ const ApiKeysPanel = memo(function ApiKeysPanel({ show, onClose }) {
   const refresh = useCallback(async () => {
     setLoading(true);
     try {
-      const res = await api('/api/keys');
-      const data = await res.json();
+      // api() returns the parsed JSON body (null on 204/304) and THROWS on
+      // HTTP errors — it never returns a fetch Response. Treating its result
+      // as a Response (res.json()/res.ok) made every load fail with
+      // "res.json is not a function" and left the list permanently empty.
+      const data = await api('/api/keys');
       setKeys(Array.isArray(data) ? data : []);
     } catch {
       notify('Failed to load API keys', { type: 'error' });
@@ -83,15 +86,15 @@ const ApiKeysPanel = memo(function ApiKeysPanel({ show, onClose }) {
     if (creating) return;
     setCreating(true);
     try {
-      const res = await api('/api/keys', {
+      // api() throws on non-2xx (with the server's error message) and
+      // returns the parsed body on success — no Response object to inspect.
+      const created = await api('/api/keys', {
         method: 'POST',
         body: { name: newName.trim() || 'MCP key' },
       });
-      if (!res.ok) {
-        const err = await res.json().catch(() => ({}));
-        throw new Error(err.error || 'Failed to create API key');
+      if (!created || typeof created.key !== 'string') {
+        throw new Error(created?.error || 'Failed to create API key');
       }
-      const created = await res.json();
       setFreshKey({ key: created.key, name: created.name, prefix: created.key_prefix });
       setCopied(false);
       setNewName('');
@@ -124,8 +127,9 @@ const ApiKeysPanel = memo(function ApiKeysPanel({ show, onClose }) {
       });
       if (!confirmed) return;
       try {
-        const res = await api(`/api/keys/${key.id}`, { method: 'DELETE' });
-        if (!res.ok) throw new Error('Failed to revoke API key');
+        // api() throws on failure (with the HTTP status/message), so a
+        // resolved promise means the revoke landed.
+        await api(`/api/keys/${key.id}`, { method: 'DELETE' });
         notify('API key revoked', { type: 'success' });
         void refresh();
       } catch (err) {
