@@ -66,7 +66,7 @@ import { router as objectsRouter } from './api/objects.js';
 import { router as connectionsRouter } from './api/connections.js';
 import { router as cellsRouter } from './api/cells.js';
 import { router as organizationsRouter } from './api/organizations.js';
-import { router as storageRouter } from './api/storage.js';
+import { router as storageRouter, makeSpaceArtifactHandler } from './api/storage.js';
 import { router as bulkRouter } from './api/bulk.js';
 import { router as updatesRouter } from './api/updates.js';
 import { router as usersRouter } from './api/users.js';
@@ -91,6 +91,34 @@ app.use('/api/users', authenticate, usersRouter);
 
 app.get('/api/spaces/:id', optionalAuth, getSpaceHandler);
 
+// Per-space data routes (objects/connections/cells) MUST be registered
+// BEFORE the authenticate-guarded spacesRouter below: `app.use('/api/spaces',
+// ...)` prefix-matches every /api/spaces/* request, so a mounting registered
+// after it never runs for anonymous visitors — authenticate answers 401
+// first. (Authenticated users fall through spacesRouter, which has no
+// /:id/objects route, so ordering is behavior-neutral for them.) This is
+// what actually made the Nov-18 anonymous object-view fix work for guests.
+app.use('/api/spaces/:spaceId/objects', optionalAuth, requireSpaceReadAccess, objectsRouter);
+app.use('/api/spaces/:spaceId/connections', optionalAuth, requireSpaceReadAccess, connectionsRouter);
+app.use('/api/spaces/:spaceId/cells', optionalAuth, requireSpaceReadAccess, cellsRouter);
+
+// Space-scoped artifact reads (diagram markdown / repo contents) for
+// anonymous visitors on open spaces. The raw /api/storage route stays
+// hard-authenticated; these endpoints enforce the space's read-access rules
+// instead, so private-space artifacts remain 401 for anyone unauthorized.
+app.get(
+  '/api/spaces/:spaceId/artifacts/markdown',
+  optionalAuth,
+  requireSpaceReadAccess,
+  makeSpaceArtifactHandler('markdown_storage_url')
+);
+app.get(
+  '/api/spaces/:spaceId/artifacts/repo-contents',
+  optionalAuth,
+  requireSpaceReadAccess,
+  makeSpaceArtifactHandler('repo_contents_storage_url')
+);
+
 // Slug → UUID translation is a public capability: share links carry the
 // slug, and anonymous visitors must resolve them BEFORE they can load the
 // space (every downstream read route already admits anonymous users on
@@ -103,9 +131,6 @@ app.get('/api/spaces/resolve/:slug', optionalAuth, resolveSpaceSlugHandler);
 // anonymous visitors resolve it before they have credentials).
 app.get('/api/home-space', optionalAuth, getHomeSpaceHandler);
 app.use('/api/spaces', authenticate, spacesRouter);
-app.use('/api/spaces/:spaceId/objects', optionalAuth, requireSpaceReadAccess, objectsRouter);
-app.use('/api/spaces/:spaceId/connections', optionalAuth, requireSpaceReadAccess, connectionsRouter);
-app.use('/api/spaces/:spaceId/cells', optionalAuth, requireSpaceReadAccess, cellsRouter);
 app.use('/api/organizations', authenticate, organizationsRouter);
 app.use('/api/storage', authenticate, storageRouter);
 app.use('/api/bulk', authenticate, requireSpaceReadAccess, bulkRouter);

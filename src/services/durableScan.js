@@ -258,7 +258,9 @@ export async function hydrateRepoContentsFromArtifact({
   }
 
   const task = (async () => {
-    const artifact = await fetchStoredRepoContents(storageUrl);
+    // spaceId rides along so anonymous visitors (open spaces) fetch the
+    // space-scoped public artifact route instead of the hard-auth storage one.
+    const artifact = await fetchStoredRepoContents(storageUrl, { spaceId });
     if (!artifact) throw new Error('Empty repo contents artifact');
     if (spaceId && useCodeStore.getState()._spaceId !== spaceId) return false;
 
@@ -325,7 +327,7 @@ async function repopulateRepoContext(job, spaceId, markdown) {
  * @param {(url:string)=>void} [opts.setLatestMarkdownUrl]
  */
 export async function hydrateServerResult({ job, spaceId, storeMarkdown, setLatestMarkdownUrl }) {
-  const markdown = await fetchStoredMarkdown(job.markdown_storage_url);
+  const markdown = await fetchStoredMarkdown(job.markdown_storage_url, { spaceId });
   if (!markdown) throw new Error('Scan finished but produced no markdown');
   if (storeMarkdown) storeMarkdown(markdown, spaceId);
   if (setLatestMarkdownUrl && job.markdown_storage_url) setLatestMarkdownUrl(job.markdown_storage_url);

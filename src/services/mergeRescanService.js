@@ -104,7 +104,7 @@ async function tryServerRescan(repoSlug, spaceId) {
       if (!j) continue;
       if (j.status === 'done') {
         publishRescanProgress(spaceId, runId, 95, 'Applying diagram updates...');
-        const markdown = await fetchStoredMarkdown(j.markdown_storage_url);
+        const markdown = await fetchStoredMarkdown(j.markdown_storage_url, { spaceId });
         if (!markdown) throw new Error('Server rescan produced no markdown');
         await markdownDiagramService.hydrateStoreFromMarkdown(markdown);
         // Materialize the new/changed nodes as 3D objects too — the server only

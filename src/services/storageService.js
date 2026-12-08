@@ -109,11 +109,15 @@ export const uploadSvgToStorage = async (svg, userId, spaceId, fileName) => {
 /**
  * Fetches stored diagram markdown text. The backend storage routes live behind
  * `authenticate`, so any URL pointing at our /api/storage endpoints must carry
- * the Bearer access token. Accepts an absolute backend URL (from
- * storageService, `{API_BASE}/api/storage/uploads/...`), a full/fetchable URL,
- * or a bare rel path (`uploads/...`, as produced by background scans).
+ * the Bearer access token. Anonymous visitors (e.g. viewing an open space)
+ * can't use that route — when a spaceId is supplied and there is no access
+ * token, the fetch is redirected to the space-scoped public artifact
+ * endpoint instead (the server enforces the space's read-access rules).
+ * Accepts an absolute backend URL (from storageService,
+ * `{API_BASE}/api/storage/uploads/...`), a full/fetchable URL, or a bare rel
+ * path (`uploads/...`, as produced by background scans).
  */
-export const fetchStoredMarkdown = async (urlOrPath) => {
+export const fetchStoredMarkdown = async (urlOrPath, { spaceId } = {}) => {
   if (!urlOrPath) return null;
   let url = urlOrPath;
   if (url.startsWith('uploads/')) {
@@ -121,6 +125,9 @@ export const fetchStoredMarkdown = async (urlOrPath) => {
   }
   const ourEndpoint = url.includes('/api/storage/uploads/');
   const { accessToken } = loadTokens();
+  if (ourEndpoint && !accessToken && spaceId) {
+    url = `${API_BASE}/api/spaces/${spaceId}/artifacts/markdown`;
+  }
   const resp = await fetch(url, {
     headers: ourEndpoint && accessToken ? { Authorization: `Bearer ${accessToken}` } : {},
   });
@@ -128,7 +135,7 @@ export const fetchStoredMarkdown = async (urlOrPath) => {
   return resp.text();
 };
 
-export const fetchStoredRepoContents = async (urlOrPath) => {
+export const fetchStoredRepoContents = async (urlOrPath, { spaceId } = {}) => {
   if (!urlOrPath) return null;
   let url = urlOrPath;
   if (url.startsWith('uploads/')) {
@@ -136,6 +143,9 @@ export const fetchStoredRepoContents = async (urlOrPath) => {
   }
   const ourEndpoint = url.includes('/api/storage/uploads/');
   const { accessToken } = loadTokens();
+  if (ourEndpoint && !accessToken && spaceId) {
+    url = `${API_BASE}/api/spaces/${spaceId}/artifacts/repo-contents`;
+  }
   const resp = await fetch(url, {
     headers: ourEndpoint && accessToken ? { Authorization: `Bearer ${accessToken}` } : {},
   });

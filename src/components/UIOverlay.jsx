@@ -966,7 +966,7 @@ const UIOverlay = ({
       if (useDiagramStore.getState().is2DReady) return;
 
       try {
-        const content = await fetchStoredMarkdown(latestMarkdownUrl);
+        const content = await fetchStoredMarkdown(latestMarkdownUrl, { spaceId: currentSpaceId });
         if (!content) throw new Error('empty markdown');
         await markdownDiagramService.hydrateStoreFromMarkdown(content);
         // Persist a complete digest backup now that hydration populated the
@@ -1048,7 +1048,7 @@ const UIOverlay = ({
       let existingMarkdown = await fetchGeneratedMarkdown();
       if (!existingMarkdown && latestMarkdownUrl) {
         try {
-          existingMarkdown = await fetchStoredMarkdown(latestMarkdownUrl);
+          existingMarkdown = await fetchStoredMarkdown(latestMarkdownUrl, { spaceId: currentSpaceId });
         } catch {
           console.warn('Could not fetch existing markdown from storage');
         }
@@ -1310,7 +1310,7 @@ const UIOverlay = ({
       triggerDownload(markdown);
     } else if (latestMarkdownUrl) {
       try {
-        const text = await fetchStoredMarkdown(latestMarkdownUrl);
+        const text = await fetchStoredMarkdown(latestMarkdownUrl, { spaceId: currentSpaceId });
         if (!text) {
           alert('The stored markdown URL is no longer valid. Generate a new diagram to re-download.');
           return;
@@ -1322,7 +1322,7 @@ const UIOverlay = ({
     } else {
       alert('No markdown available. Generate a diagram first via the space chat.');
     }
-  }, [fetchGeneratedMarkdown, latestMarkdownUrl, currentDiagramRepo]);
+  }, [fetchGeneratedMarkdown, latestMarkdownUrl, currentDiagramRepo, currentSpaceId]);
 
   // Scan a live website and generate a runtime diagram
   const handleRuntimeScan = async () => {
