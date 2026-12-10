@@ -293,6 +293,14 @@ const appliedEditRecords = [];
 // against (diagramCommitSha lags HEAD, cache is stale, etc).
 const editedFileSnapshots = new Map();
 
+// Files the write tool CREATED this run (they passed the exists-checks).
+// The synthetic-block pass must emit these as full-content blocks without
+// any baseline diffing: the write tool mirrors new files into the per-space
+// repoFileContents cache and cached file tree, so a baseline lookup finds
+// the file's own fresh content and wrongly concludes "no net change" —
+// which made every write-created file invisible to PR delivery.
+const createdFilePaths = new Set();
+
 // Last successful edit's 1-based line, keyed by normalized filePath. Used to
 // disambiguate exact matches that appear more than once: the model is most
 // likely continuing to work near its most recent edit in that file.
@@ -1192,6 +1200,7 @@ export function resetEditTracker() {
   appliedEdits.clear();
   appliedEditRecords.length = 0;
   editedFileSnapshots.clear();
+  createdFilePaths.clear();
   lastEditLines.clear();
 }
 
@@ -1201,6 +1210,10 @@ export function getAppliedEditRecords() {
 
 export function getEditedFileSnapshots() {
   return editedFileSnapshots;
+}
+
+export function getCreatedFilePaths() {
+  return createdFilePaths;
 }
 
 /**
@@ -2248,6 +2261,7 @@ export async function executeTool(name, args, githubContext, fileTree = [], { ru
       }
       await persistFileContent(storeId, filePath, content);
       editedFileSnapshots.set(filePath, content);
+      createdFilePaths.add(filePath);
       notifyFileEditedForTool(filePath, planContext, { before: null, after: content });
 
       // Register the new path in the cached repo tree so subsequent rounds'

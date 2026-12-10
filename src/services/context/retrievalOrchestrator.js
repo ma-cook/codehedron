@@ -1,6 +1,6 @@
 import { sendToZen, getProviderRateLimitState } from '../zenService';
 import { stripRetrievalMarkers } from './retrievalProtocol';
-import { executeTool, resetEditTracker, refreshRepoWorkingCopies, getAppliedEditRecords, repoFileContentFor } from './toolExecutor';
+import { executeTool, resetEditTracker, refreshRepoWorkingCopies, getAppliedEditRecords, getCreatedFilePaths, repoFileContentFor } from './toolExecutor';
 import { fetchFileContent, fetchLatestCommitSha } from '../githubRepoService';
 import { computeTools } from './toolProvider';
 import { initializeDefaultSkills, REGISTRY } from './skillManager';
@@ -2400,6 +2400,7 @@ export async function sendWithRetrieval({
     const store = getContentStore();
     const base64Store = getBase64Store();
     const appliedEditRecords = getAppliedEditRecords();
+    const createdFiles = getCreatedFilePaths();
     const syntheticBlocks = [];
     for (const filePath of editedFilePaths) {
       const storeId = `repo:${filePath}`;
@@ -2409,6 +2410,18 @@ export async function sendWithRetrieval({
       const modifiedContent = joinChunks(chunks);
       if (!modifiedContent) continue;
       const ext = filePath.split('.').pop() || 'txt';
+      // A file the write tool CREATED this run has no pre-edit baseline by
+      // definition — and must never be diffed against one: the write tool
+      // mirrors new files into the per-space repoFileContents cache and the
+      // cached file tree, so a baseline lookup finds the file's own fresh
+      // content and wrongly concludes "no net change" (which made every
+      // write-created file invisible to PR delivery). The full post-create
+      // content IS the proposal; the apply pass consumes it via the harness
+      // snapshot and marks it fullContent, so it reaches the PR as a create.
+      if (createdFiles.has(filePath)) {
+        syntheticBlocks.push(`\`\`\`${ext}:${filePath}\n${modifiedContent.replace(/\r\n/g, '\n')}\n\`\`\``);
+        continue;
+      }
       // A1: always try to emit a search/replace PATCH (diff), never a full-file
       // rewrite. If the original content wasn't cached (e.g. the file was
       // fetched for the first time during this run), fetch it from GitHub so we
