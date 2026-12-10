@@ -1215,14 +1215,21 @@ export function getEditedFileSnapshots() {
  * in-flight plan work, pending changes) on their working copy — re-anchoring
  * those to HEAD would revert concurrent work in the shared store.
  *
- * Returns the fresh content per path so callers can seed their "original" map.
- * Degrades gracefully: a file that fails to fetch keeps its existing entry, and
- * a GitHub rate limit aborts early with whatever was refreshed so far.
+ * Returns `{ originals, corpusMismatch }`: the fresh content per path (so
+ * callers can seed their "original" map) and whether the re-anchor aborted
+ * because the corpus's path set is wholesale out-of-sync with the anchor
+ * ref. Degrades gracefully: a file that fails to fetch keeps its existing
+ * entry, a GitHub rate limit aborts early with whatever was refreshed so
+ * far, and a first batch that is entirely 404 (the repository tree was
+ * restructured — the stored paths no longer exist at the anchor commit)
+ * aborts the remaining batches instead of burning ~500 doomed requests.
  */
 export async function refreshRepoWorkingCopies({ githubContext, skipPaths } = {}) {
   const store = getContentStore();
   const originals = new Map();
-  if (!githubContext?.owner || !githubContext?.repo) return originals;
+  if (!githubContext?.owner || !githubContext?.repo) {
+    return { originals, corpusMismatch: false };
+  }
 
   const skip = skipPaths instanceof Set ? skipPaths : new Set(skipPaths || []);
   const paths = new Set();
@@ -1231,38 +1238,66 @@ export async function refreshRepoWorkingCopies({ githubContext, skipPaths } = {}
     else if (id.startsWith('github:')) paths.add(id.slice(7));
   }
   for (const path of skip) paths.delete(path);
-  if (paths.size === 0) return originals;
+  if (paths.size === 0) return { originals, corpusMismatch: false };
 
   const BATCH_SIZE = 8;
+  const anchorRef = repoRefOf(githubContext);
   const list = [...paths];
   for (let i = 0; i < list.length; i += BATCH_SIZE) {
     const batch = list.slice(i, i + BATCH_SIZE);
-    try {
-      await Promise.all(batch.map(async (path) => {
-        try {
-          const content = await withTimeout(
-            fetchFileContent(githubContext.owner, githubContext.repo, path, githubContext.token, repoRefOf(githubContext)),
-            TOOL_TIMEOUT_MS,
-            `refresh(${path})`,
-          );
-          if (content) {
-            await persistFileContent(`repo:${path}`, path, content);
-            originals.set(path, content.replace(/\r\n/g, '\n'));
-          }
-        } catch (err) {
-          const msg = err?.message || String(err);
-          if (/rate limit|too many requests|403|429/i.test(msg)) throw new Error(msg);
-          console.warn(`[refresh] could not refresh ${path}: ${msg}`);
+    let rateLimited = false;
+    let notFoundCount = 0;
+    await Promise.all(batch.map(async (path) => {
+      try {
+        // Detailed variant: `reason` tells a genuine 404 (path gone from the
+        // anchor commit) apart from rate limits/timeouts, which the plain
+        // variant collapses into a null the caller can't classify.
+        const { content, reason } = await withTimeout(
+          fetchFileContentDetailed(githubContext.owner, githubContext.repo, path, githubContext.token, anchorRef),
+          TOOL_TIMEOUT_MS,
+          `refresh(${path})`,
+        );
+        if (reason === 'rate-limited') {
+          rateLimited = true;
+          return;
         }
-      }));
-    } catch (err) {
-      console.warn(`[refresh] GitHub rate limit hit — keeping existing entries for the remaining ${list.length - i - batch.length} files: ${err.message}`);
+        if (reason === 'not-found') {
+          notFoundCount += 1;
+          console.warn(`[refresh] ${path} does not exist at ${anchorRef || 'HEAD'} — keeping the stored copy`);
+          return;
+        }
+        if (content) {
+          await persistFileContent(`repo:${path}`, path, content);
+          originals.set(path, content.replace(/\r\n/g, '\n'));
+        }
+      } catch (err) {
+        const msg = err?.message || String(err);
+        if (/rate limit|too many requests|403|429/i.test(msg)) {
+          rateLimited = true;
+          return;
+        }
+        console.warn(`[refresh] could not refresh ${path}: ${msg}`);
+      }
+    }));
+    if (rateLimited) {
+      console.warn(`[refresh] GitHub rate limit hit — keeping existing entries for the remaining ${list.length - i - batch.length} files`);
       break;
+    }
+    // Whole first batch 404 at the anchor ref: the corpus's path set came
+    // from a scan of a structurally different tree. Fetching the remaining
+    // batches would produce the same 404 storm (~500 raw-CDN failures per
+    // send, all logged in the browser console) with nothing to show for it.
+    // Abort and let the caller tell the user a rescan is needed.
+    if (i === 0 && notFoundCount === batch.length) {
+      console.warn(
+        `[refresh] all ${batch.length} probed corpus paths are missing at ${anchorRef || 'HEAD'} — the repository tree changed since the last scan. Skipping the per-file re-anchor of the remaining ${list.length - batch.length} files; a rescan will rebuild the store.`
+      );
+      return { originals, corpusMismatch: true };
     }
     await new Promise(r => setTimeout(r, 0));
   }
   console.log(`[refresh] Re-anchored ${originals.size}/${list.length} repo files to GitHub HEAD`);
-  return originals;
+  return { originals, corpusMismatch: false };
 }
 
 // Plan tools resolve their target plan from the chat window's LIVE binding
@@ -2188,14 +2223,27 @@ export async function executeTool(name, args, githubContext, fileTree = [], { ru
         // (there is no mkdir tool — measured: the model fell back to
         // delivering text blocks for files in new directories, which lands
         // them outside the editable store). A fabricated root directory is
-        // still rejected.
-        const rootSegment = filePath.split('/')[0];
-        const rootKnown = effectiveFileTree.length === 0 || effectiveFileTree.some((f) => f.split('/')[0] === rootSegment);
-        if (!rootKnown) {
-          return {
-            success: false,
-            content: `Cannot create "${filePath}": its root directory "${rootSegment}/" does not exist in the repository. Use list_files to check the real tree, or edit existing files instead of inventing paths.`,
-          };
+        // still rejected — but only in ESTABLISHED trees, and only for
+        // paths that actually have a directory component:
+        //   1. A root-LEVEL file (no "/") has no directory to verify — its
+        //      "root segment" is the filename itself, which can never be in
+        //      the tree for a file that doesn't exist yet. Guarding it made
+        //      every new root-level file (package.json, index.html, …)
+        //      un-writable in any non-empty repo.
+        //   2. A scaffold-stage tree (a handful of files) is greenfield by
+        //      definition — new top-level directories ARE the work product,
+        //      and blocking them re-triggers the exact text-block fallback
+        //      this guard was relaxed to avoid.
+        const treeIsScaffold = effectiveFileTree.length <= 5;
+        if (!treeIsScaffold && filePath.includes('/')) {
+          const rootSegment = filePath.split('/')[0];
+          const rootKnown = effectiveFileTree.some((f) => f.split('/')[0] === rootSegment);
+          if (!rootKnown) {
+            return {
+              success: false,
+              content: `Cannot create "${filePath}": its root directory "${rootSegment}/" does not exist in the repository. Use list_files to check the real tree, or edit existing files instead of inventing paths.`,
+            };
+          }
         }
       }
       await persistFileContent(storeId, filePath, content);

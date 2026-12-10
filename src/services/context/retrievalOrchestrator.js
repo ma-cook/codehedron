@@ -14,8 +14,23 @@ import { joinChunks } from './chunkIndex';
 import { recordFileRead } from './toolState';
 import { getFileChange, getLocallyEditedPaths } from '../fileChangeService';
 import { safeSetItem } from '../../utils/safeLocalStorage';
+import { notify } from '../../stores/dialogStore';
 import useLlmEditActivityStore from '../../stores/llmEditActivityStore';
 import useCodeStore from '../../stores/codeStore';
+
+// F1 corpus-mismatch notice: fires at most once per space per page load. A
+// wholesale probe 404 means the repository tree was restructured since the
+// last scan — the model works from the old layout until a rescan rebuilds
+// the corpus, and the user should know why their model sees stale paths.
+const corpusMismatchNotified = new Set();
+function notifyCorpusMismatch(spaceId) {
+  if (corpusMismatchNotified.has(spaceId)) return;
+  corpusMismatchNotified.add(spaceId);
+  notify(
+    'The repository changed significantly since the last scan — some files no longer exist at the latest commit. Rescan the repository to refresh the code map.',
+    { type: 'warning', title: 'Repository changed', duration: 8000 }
+  );
+}
 
 const MAX_UNHELPFUL_ROUNDS = 5;
 const MAX_SAME_FILE_READS = 2;
@@ -1073,7 +1088,7 @@ export async function sendWithRetrieval({
         for (const change of useCodeStore.getState().pendingChanges || []) {
           if (change?.filePath) skipPaths.add(change.filePath);
         }
-        const refreshed = await refreshRepoWorkingCopies({ githubContext: anchorContext, skipPaths });
+        const { originals: refreshed, corpusMismatch } = await refreshRepoWorkingCopies({ githubContext: anchorContext, skipPaths });
         for (const [p, c] of refreshed) {
           originalFileContents.set(p, c);
           originalFileSource.set(p, { source: 'github', lastUpdated: null });
@@ -1086,8 +1101,19 @@ export async function sendWithRetrieval({
           const cs = useCodeStore.getState();
           cs.setRepoFileContents({ ...(cs.repoFileContents || {}), ...Object.fromEntries(refreshed) });
         }
+        // Pin to the fetched HEAD even when the re-anchor aborted for a
+        // wholesale tree mismatch — the pin is the anchor for per-file
+        // self-healing fetches, and pinning it lets the next send hit the
+        // pinned === HEAD fast path instead of repeating the probe storm.
         if (headSha && githubContext.spaceId) {
           safeSetItem(`diagramCommitSha_${githubContext.spaceId}`, headSha);
+        }
+        // The corpus path set came from a structurally different tree (the
+        // probe batch 404'd wholesale): the model would work from the OLD
+        // file layout until a rescan rebuilds it. Tell the user once per
+        // space — the rescan button is the actual fix.
+        if (corpusMismatch && githubContext.spaceId) {
+          notifyCorpusMismatch(githubContext.spaceId);
         }
       }
     } catch (err) {
