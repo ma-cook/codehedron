@@ -54,6 +54,19 @@ function truncateTaskText(text, max = 90) {
   return cleaned.length > max ? `${cleaned.slice(0, max)}…` : cleaned;
 }
 
+// " exporting: buildRobotMesh, spawnRobot (plus a default export)" — the
+// exact symbol list a placeholder must stub so the consumer's named imports
+// resolve. Side-effect imports just need the file to exist.
+function formatPlaceholderExports(e) {
+  if (Array.isArray(e?.names) && e.names.length > 0) {
+    const parts = [` exporting: ${e.names.join(', ')}`];
+    if (e.hasDefault) parts.push(' plus a default export');
+    return parts.join('');
+  }
+  if (e?.hasDefault) return ' exporting a default export';
+  return ' (side-effect import — the file only needs to exist)';
+}
+
 function getRepoCoordinates() {
   const state = useCodeStore.getState();
   const owner = state.selectedRepo?.owner?.login || state.selectedRepo?.owner || state.repoOwner;
@@ -503,15 +516,19 @@ async function executeTask(handle, coordinates, task) {
       );
       // Named-import mismatches keep the generic remediation; unresolved
       // paths get classified against the plan's task texts so the retry
-      // tells the worker exactly what to do with each one.
+      // tells the worker exactly what to do with each one — a placeholder
+      // when a later task provides the module, the real implementation when
+      // the current task does.
       const planTasks = (planState.tasks || []);
       const classify = (e) => {
         const provider = matchPlanProvider(e.specifier, e.file, planTasks);
         if (provider && provider.status !== 'working_on') {
-          return `- ${e.message}\n  → REMOVE this import: a later task provides it ("${truncateTaskText(provider.text)}"). That task will add the import when it lands.`;
+          const target = provider.candidatePath || e.specifier;
+          const exports = formatPlaceholderExports(e);
+          return `- ${e.message}\n  → Create a PLACEHOLDER file now (write, path "${target}"${exports}; stub bodies throw or return null, comment noting the later task replaces them). The later task ("${truncateTaskText(provider.text)}") will replace it with the real implementation. Keep your import — the placeholder makes it resolve.`;
         }
         if (provider) {
-          return `- ${e.message}\n  → This module is part of YOUR CURRENT task ("${truncateTaskText(provider.text)}") — create it with write before finishing.`;
+          return `- ${e.message}\n  → This module is part of YOUR CURRENT task ("${truncateTaskText(provider.text)}") — create the real implementation with write before finishing.`;
         }
         return `- ${e.message}\n  → No repo file, no file created this run, and no plan task provides it: create the module in this task, or import something that exists.`;
       };

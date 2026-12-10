@@ -1354,10 +1354,10 @@ function notifyFileEditedForTool(filePath, planContext, { before, after } = {}) 
 // model BEFORE the gate ever fires. The note is plan-aware: when the bound
 // plan has tasks that name the missing module, the note says WHICH task
 // provides it and what to do — a module the CURRENT task provides may be
-// created in a later tool call of this same run, but a module a LATER
-// (todo) task provides must NOT be imported at all (the old "ignore this
-// and continue" phrasing let models rationalize forward imports exactly
-// this way, and the delivery gate rejected the task after the fact).
+// created in a later tool call of this same run, while a module a LATER
+// (todo) task provides gets a PLACEHOLDER now (safe stub exports so this
+// file's imports resolve and the build stays intact; the providing task
+// replaces the placeholder with the real implementation).
 function importValidationNote(filePath, content, fileTree, planContext) {
   try {
     const runFiles = Array.from(editedFileSnapshots.keys());
@@ -1387,10 +1387,12 @@ function importValidationNote(filePath, content, fileTree, planContext) {
         ? matchPlanProvider(e.specifier, filePath, planTasks)
         : null;
       if (provider && provider.status === 'working_on') {
-        return `- ${e.message}\n  → This is part of YOUR CURRENT task ("${truncateText(provider.text, 90)}"). Create it with write in this run BEFORE finishing the task, or remove the import.`;
+        return `- ${e.message}\n  → This is part of YOUR CURRENT task ("${truncateText(provider.text, 90)}"). Create the real implementation with write in this run BEFORE finishing the task.`;
       }
       if (provider) {
-        return `- ${e.message}\n  → A LATER task in this plan will create it ("${truncateText(provider.text, 90)}"). REMOVE this import from the file now — do not import it yet. That task will add the import when it lands. Leaving it fails the delivery gate and breaks the build until then.`;
+        const target = provider.candidatePath || e.specifier;
+        const exports = formatPlaceholderExports(e);
+        return `- ${e.message}\n  → A LATER task in this plan will create the real implementation ("${truncateText(provider.text, 90)}"). Keep your import and create a PLACEHOLDER file now with write: path "${target}"${exports} Stub bodies should throw or return null, with a comment noting the later task replaces them. Without the placeholder, the delivery gate rejects this task and the build is broken until that task lands.`;
       }
       return `- ${e.message}\n  → No repo file, no file created this run, and no plan task provides it. Create the module with write (if your task should provide it), or fix the path.`;
     });
@@ -1406,6 +1408,19 @@ function importValidationNote(filePath, content, fileTree, planContext) {
 function truncateText(text, max) {
   const cleaned = String(text || '').replace(/\s+/g, ' ').trim();
   return cleaned.length > max ? `${cleaned.slice(0, max)}…` : cleaned;
+}
+
+// " exporting: buildRobotMesh, spawnRobot (plus a default export)" — the
+// exact symbol list a placeholder must stub so the consumer's named imports
+// resolve. Side-effect imports just need the file to exist.
+function formatPlaceholderExports(e) {
+  if (Array.isArray(e?.names) && e.names.length > 0) {
+    const parts = [` exporting: ${e.names.join(', ')}`];
+    if (e.hasDefault) parts.push(' plus a default export');
+    return parts.join('');
+  }
+  if (e?.hasDefault) return ' exporting a default export';
+  return ' (side-effect import — the file only needs to exist)';
 }
 
 export async function executeTool(name, args, githubContext, fileTree = [], { runSubAgent, depth = 0, planContext, onSubAgentProgress } = {}) {

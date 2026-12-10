@@ -256,6 +256,8 @@ export function validateFileImports({
             specifier,
             file: filePath,
             kind: 'unresolved',
+            names: entry.named || [],
+            hasDefault: !!entry.hasDefault,
             message: `import '${specifier}' in ${filePath} does not resolve to any file in the repo or created this run`,
           });
         }
@@ -267,6 +269,8 @@ export function validateFileImports({
           specifier,
           file: filePath,
           kind: 'unresolved',
+          names: entry.named || [],
+          hasDefault: !!entry.hasDefault,
           message: `import '${specifier}' in ${filePath} does not resolve to any file in the repo or created this run`,
         });
         continue;
@@ -290,6 +294,8 @@ export function validateFileImports({
           specifier,
           file: filePath,
           kind: 'unresolved-package',
+          names: entry.named || [],
+          hasDefault: !!entry.hasDefault,
           message: `import '${specifier}' in ${filePath} is not a repo module and '${bareSpecifierRoot(specifier)}' is not in package.json dependencies`,
         });
       }
@@ -379,9 +385,11 @@ export function validateChanges({ changes, fileTree = [], repoFileContents = {} 
  * @param {string} importingFilePath - Repo path of the importing file.
  * @param {Array<{ text?: string, status?: string }>} tasks - Plan tasks
  *   (any shape carrying `.text` and `.status`).
- * @returns {{ task: Object, status: string, text: string } | null} The
- *   providing plan task and its status ('working_on' for the current task,
- *   'todo' for a later one), or null when no task text references it.
+ * @returns {{ task: Object, status: string, text: string, candidatePath: string | null } | null}
+ *   The providing plan task, its status ('working_on' for the current task,
+ *   'todo' for a later one), and the resolved candidate repo path for the
+ *   module (where a placeholder should be created), or null when no task
+ *   text references it.
  */
 export function matchPlanProvider(specifier, importingFilePath, tasks = []) {
   if (!specifier || !Array.isArray(tasks) || tasks.length === 0) return null;
@@ -409,7 +417,7 @@ export function matchPlanProvider(specifier, importingFilePath, tasks = []) {
     const text = String(task?.text || '');
     if (!text) continue;
     if (candidatePath && text.includes(candidatePath)) {
-      return { task, status: task.status || 'todo', text };
+      return { task, status: task.status || 'todo', text, candidatePath };
     }
   }
   // Path miss: basename fallback (covers loosely-worded task texts). Both the
@@ -423,7 +431,7 @@ export function matchPlanProvider(specifier, importingFilePath, tasks = []) {
       const text = String(task?.text || '');
       if (!text) continue;
       if (text.includes(basename) || (basenameStem && text.includes(basenameStem))) {
-        return { task, status: task.status || 'todo', text };
+        return { task, status: task.status || 'todo', text, candidatePath };
       }
     }
   }
