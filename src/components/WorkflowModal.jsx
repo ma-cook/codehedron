@@ -169,12 +169,17 @@ function WorkflowModal() {
         setAutoAcceptTick((tick) => tick + 1);
       }
     })();
-  // The loop reads the ticket list via getState() (it re-runs on the
-  // deliberate autoAcceptTick retrigger and its other deps, not on every
-  // ticket identity churn from the 15s poll).
+  // `tickets` is a dep so the drain re-arms on every real ticket-list
+  // change (new ticket, status flip to to_review) — that's what keeps
+  // auto-accept working across the subsequent tickets of a plan run. This
+  // is cheap, not churn-y: setTickets is identity-preserving (a new array
+  // is issued only when contents/length/order actually changed), so the
+  // 15s poll with no changes does NOT re-run this effect, and the
+  // autoAcceptLoopRef mutex makes a mid-drain re-run a no-op.
   }, [
     autoAcceptEnabled,
     autoAcceptTick,
+    tickets,
     isLoading,
     spaceId,
     currentUserId,
