@@ -437,3 +437,60 @@ export function matchPlanProvider(specifier, importingFilePath, tasks = []) {
   }
   return null;
 }
+
+// ── Placeholder generation (delivery-gate self-healing) ───────────────────
+
+const PLACEHOLDER_EXTENSIONS = new Set(['.js', '.jsx', '.mjs', '.cjs', '.ts', '.tsx']);
+
+/**
+ * Deterministic placeholder module for an unresolved import that a LATER
+ * plan task provides. The consumer's import resolves, the PR builds, and
+ * any premature call fails loudly with a pointer to the replacing task —
+ * the providing task overwrites this file with the real implementation.
+ *
+ * Kept deliberately tiny: the file exists to make imports resolve, not to
+ * implement anything, and its small size keeps the LATER task's
+ * read-then-edit replacement cheap within its reasoning budget.
+ *
+ * @param {Object} opts
+ * @param {string} opts.filePath - Repo path for the placeholder (an
+ *   extension is appended when missing).
+ * @param {string[]} [opts.names] - Exported names the consumer imports.
+ * @param {boolean} [opts.hasDefault] - Whether a default export is needed.
+ * @param {string} [opts.providerText] - Snippet of the providing task's
+ *   text, quoted in the header and the stub error messages.
+ * @returns {{ filePath: string, content: string }}
+ */
+export function buildPlaceholderContent({ filePath, names = [], hasDefault = false, providerText = '' }) {
+  let path = normalizeSlashes(filePath || '');
+  const extension = path.slice(path.lastIndexOf('.'));
+  if (!PLACEHOLDER_EXTENSIONS.has(extension)) {
+    path = `${path}.js`;
+  }
+
+  const provider = String(providerText || '').replace(/\s+/g, ' ').trim().slice(0, 110);
+  const lines = [
+    `// PLACEHOLDER — auto-created by the plan delivery gate.`,
+    `// Replaced by the plan task: ${provider || '(a later task in this plan)'}`,
+    `// Do not extend this stub — implement the real module in that task instead.`,
+  ];
+  if (names.length === 0 && !hasDefault) {
+    lines.push(`// Side-effect import placeholder: the module only needs to exist.`);
+  } else {
+    const message = `Placeholder for ${path} — the real implementation is provided by a later plan task.`;
+    for (const name of names) {
+      lines.push('');
+      lines.push(`export function ${name}() {`);
+      lines.push(`  throw new Error(${JSON.stringify(message)});`);
+      lines.push(`}`);
+    }
+    if (hasDefault) {
+      lines.push('');
+      lines.push(`export default function __placeholder() {`);
+      lines.push(`  throw new Error(${JSON.stringify(message)});`);
+      lines.push(`}`);
+    }
+  }
+  lines.push('');
+  return { filePath: path, content: lines.join('\n') };
+}

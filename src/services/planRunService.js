@@ -3,6 +3,7 @@ import useCodeStore from '../stores/codeStore';
 import usePlanStore from '../stores/planStore';
 import usePlanRunStore from '../stores/planRunStore';
 import useWorkflowStore from '../stores/workflowStore';
+import { notify } from '../stores/dialogStore';
 import {
   claimNextTaskApi,
   finishTaskApi,
@@ -39,7 +40,7 @@ import { getBranchRef } from './githubIssuesService';
 import { isGithubAuthenticated } from './githubRepoService';
 import { buildOrchestratedPlanRunPrompt } from './planExecution';
 import { hasSearchReplaceMarkers } from './githubPushService';
-import { validateChanges, matchPlanProvider } from './context/importValidator';
+import { validateChanges, matchPlanProvider, buildPlaceholderContent } from './context/importValidator';
 
 const REVIEW_POLL_MS = 15_000;
 const HEARTBEAT_MS = 20_000;
@@ -52,19 +53,6 @@ const activeRuns = new Map();
 function truncateTaskText(text, max = 90) {
   const cleaned = String(text || '').replace(/\s+/g, ' ').trim();
   return cleaned.length > max ? `${cleaned.slice(0, max)}…` : cleaned;
-}
-
-// " exporting: buildRobotMesh, spawnRobot (plus a default export)" — the
-// exact symbol list a placeholder must stub so the consumer's named imports
-// resolve. Side-effect imports just need the file to exist.
-function formatPlaceholderExports(e) {
-  if (Array.isArray(e?.names) && e.names.length > 0) {
-    const parts = [` exporting: ${e.names.join(', ')}`];
-    if (e.hasDefault) parts.push(' plus a default export');
-    return parts.join('');
-  }
-  if (e?.hasDefault) return ' exporting a default export';
-  return ' (side-effect import — the file only needs to exist)';
 }
 
 function getRepoCoordinates() {
@@ -480,7 +468,7 @@ async function executeTask(handle, coordinates, task) {
       throw new Error(result?.error || 'The LLM did not complete the task');
     }
 
-    const newChanges = (result.newChanges || []).filter(
+    let newChanges = (result.newChanges || []).filter(
       (change) => change.filePath && typeof change.proposed === 'string'
     );
     if (newChanges.length === 0 || !result.hasCode) {
@@ -496,13 +484,18 @@ async function executeTask(handle, coordinates, task) {
 
     // Import gate — the last check before a PR is created. Every relative or
     // aliased import must resolve to a repo file or a file this task creates,
-    // and named imports must exist in their target's exports. A failure here
-    // never reaches the PR: the task fails with a plan-aware remediation per
-    // import (remove it when a later task provides the module, create it
-    // otherwise), and the retry prompt feeds it back so the worker fixes the
-    // actual cause in one pass.
+    // and named imports must exist in their target's exports. Imports whose
+    // modules a LATER plan task provides are SELF-HEALING: the gate
+    // deterministically generates placeholder modules (throwing stub exports)
+    // and includes them in the PR, so the run never stalls on them and the
+    // app builds after every task — the providing task replaces each
+    // placeholder per its task text. Hard failure is reserved for the two
+    // cases where a stub would be wrong: a module the CURRENT task itself
+    // provides (stubbing it would silently ship an incomplete task with
+    // nothing scheduled to replace it) and a module no plan task provides
+    // (a hallucinated path).
     const codeState = useCodeStore.getState();
-    const importReport = validateChanges({
+    const gateValidation = () => validateChanges({
       changes: newChanges.map((change) => ({
         filePath: change.filePath,
         proposed: change.proposed,
@@ -510,41 +503,111 @@ async function executeTask(handle, coordinates, task) {
       fileTree: codeState.repoFileTree || [],
       repoFileContents: codeState.repoFileContents || {},
     });
+    let importReport = gateValidation();
     if (importReport.errors.length > 0) {
+      const planTasks = (planState.tasks || []);
       const unresolved = importReport.errors.filter(
         (e) => e.kind === 'unresolved' || e.kind === 'unresolved-package'
       );
-      // Named-import mismatches keep the generic remediation; unresolved
-      // paths get classified against the plan's task texts so the retry
-      // tells the worker exactly what to do with each one — a placeholder
-      // when a later task provides the module, the real implementation when
-      // the current task does.
-      const planTasks = (planState.tasks || []);
-      const classify = (e) => {
+      const existingPaths = new Set(newChanges.map((change) => change.filePath));
+      const blockers = [];
+      // Placeholder specs grouped by target path so multiple consumers of
+      // the same missing module get ONE placeholder exporting the union of
+      // their named imports.
+      const placeholderSpecs = new Map();
+      for (const e of unresolved) {
         const provider = matchPlanProvider(e.specifier, e.file, planTasks);
-        if (provider && provider.status !== 'working_on') {
-          const target = provider.candidatePath || e.specifier;
-          const exports = formatPlaceholderExports(e);
-          return `- ${e.message}\n  → Create a PLACEHOLDER file now (write, path "${target}"${exports}; stub bodies throw or return null, comment noting the later task replaces them). The later task ("${truncateTaskText(provider.text)}") will replace it with the real implementation. Keep your import — the placeholder makes it resolve.`;
+        // Self-healing: later (todo) task provides the module → generate a
+        // placeholder now so this task's PR builds. Current-task and
+        // no-provider imports remain hard blockers.
+        if (provider && provider.status !== 'working_on' && provider.candidatePath) {
+          if (existingPaths.has(provider.candidatePath)) continue;
+          const spec = placeholderSpecs.get(provider.candidatePath);
+          if (spec) {
+            spec.names = [...new Set([...spec.names, ...(e.names || [])])];
+            spec.hasDefault = spec.hasDefault || !!e.hasDefault;
+          } else {
+            placeholderSpecs.set(provider.candidatePath, {
+              names: [...(e.names || [])],
+              hasDefault: !!e.hasDefault,
+              provider,
+            });
+          }
+          continue;
         }
         if (provider) {
-          return `- ${e.message}\n  → This module is part of YOUR CURRENT task ("${truncateTaskText(provider.text)}") — create the real implementation with write before finishing.`;
+          blockers.push(
+            `- ${e.message}\n  → This module is part of YOUR CURRENT task ("${truncateTaskText(provider.text)}") — create the real implementation with write before finishing. A placeholder is not acceptable here: nothing later replaces it.`
+          );
+          continue;
         }
-        return `- ${e.message}\n  → No repo file, no file created this run, and no plan task provides it: create the module in this task, or import something that exists.`;
-      };
-      const unresolvedDetails = unresolved
-        .map((e) => classify(e))
-        .slice(0, 8)
-        .join('\n');
-      const namedDetails = importReport.errors
-        .filter((e) => e.kind === 'named')
-        .slice(0, 4)
-        .map((e) => `- ${e.message}`)
-        .join('\n');
-      const parts = [unresolvedDetails, namedDetails].filter(Boolean).join('\n');
-      throw new Error(
-        `The generated code contains imports that do not resolve — fix them before delivery:\n${parts}`
+        blockers.push(
+          `- ${e.message}\n  → No repo file, no file created this run, and no plan task provides it: create the module in this task, or import something that exists.`
+        );
+      }
+
+      const placeholders = [];
+      for (const [path, spec] of placeholderSpecs) {
+        const { filePath, content } = buildPlaceholderContent({
+          filePath: path,
+          names: spec.names,
+          hasDefault: spec.hasDefault,
+          providerText: spec.provider.text,
+        });
+        if (!existingPaths.has(filePath)) {
+          existingPaths.add(filePath);
+          placeholders.push({ filePath, content });
+        }
+      }
+
+      if (placeholders.length > 0) {
+        newChanges = [
+          ...newChanges,
+          ...placeholders.map(({ filePath, content }) => ({
+            filePath,
+            original: null,
+            proposed: content,
+            isWholeFileProposal: false,
+            action: 'create',
+            request: task.text,
+          })),
+        ];
+        console.log(
+          `[PlanRun] Import gate auto-created ${placeholders.length} placeholder module(s): ${placeholders.map((p) => p.filePath).join(', ')}`
+        );
+        notify(
+          `Delivery auto-created ${placeholders.length} placeholder module${placeholders.length !== 1 ? 's' : ''} for imports provided by later plan tasks (${placeholders.map((p) => p.filePath).join(', ')}). The providing tasks will replace them.`,
+          { type: 'info', title: 'Placeholders added', duration: 5000 }
+        );
+        // Re-validate with the placeholders in the change set — their stub
+        // exports must actually satisfy the consumers' named imports.
+        importReport = gateValidation();
+      }
+
+      const remaining = importReport.errors.filter(
+        (e) => e.kind === 'unresolved' || e.kind === 'unresolved-package'
       );
+      // Any unresolved import that could NOT be self-healed (current-task or
+      // no-provider) plus any named-import mismatch still standing.
+      const stillBlocking = [
+        ...blockers,
+        ...remaining.map((e) => {
+          const provider = matchPlanProvider(e.specifier, e.file, planTasks);
+          if (provider && provider.status !== 'working_on' && provider.candidatePath) {
+            return `- ${e.message}\n  → The auto-generated placeholder for this import does not satisfy it (check the exported names).`;
+          }
+          return `- ${e.message}`;
+        }),
+        ...importReport.errors
+          .filter((e) => e.kind === 'named')
+          .slice(0, 4)
+          .map((e) => `- ${e.message}`),
+      ];
+      if (stillBlocking.length > 0) {
+        throw new Error(
+          `The generated code contains imports that do not resolve — fix them before delivery:\n${stillBlocking.slice(0, 8).join('\n')}`
+        );
+      }
     }
 
     const files = newChanges.map((change) => ({

@@ -1350,14 +1350,13 @@ function notifyFileEditedForTool(filePath, planContext, { before, after } = {}) 
 }
 
 // Soft (advisory) import check on every successful edit/write. The end-of-run
-// hard gate in planRunService is authoritative; this mid-run note steers the
-// model BEFORE the gate ever fires. The note is plan-aware: when the bound
-// plan has tasks that name the missing module, the note says WHICH task
-// provides it and what to do — a module the CURRENT task provides may be
-// created in a later tool call of this same run, while a module a LATER
-// (todo) task provides gets a PLACEHOLDER now (safe stub exports so this
-// file's imports resolve and the build stays intact; the providing task
-// replaces the placeholder with the real implementation).
+// gate in planRunService is authoritative AND self-healing for later-task
+// imports (it auto-generates bare throwing placeholders as a last resort);
+// this mid-run note steers the model to write better placeholders itself —
+// the gate's generated stubs always resolve, but the model's own stubs can
+// carry meaningful signatures. Notes are kept SHORT: each unresolved import
+// gets one terse line (reasoning-budget discipline — a wall of verbose
+// instructions is what burns the model's thinking tokens on re-reading).
 function importValidationNote(filePath, content, fileTree, planContext) {
   try {
     const runFiles = Array.from(editedFileSnapshots.keys());
@@ -1387,19 +1386,18 @@ function importValidationNote(filePath, content, fileTree, planContext) {
         ? matchPlanProvider(e.specifier, filePath, planTasks)
         : null;
       if (provider && provider.status === 'working_on') {
-        return `- ${e.message}\n  → This is part of YOUR CURRENT task ("${truncateText(provider.text, 90)}"). Create the real implementation with write in this run BEFORE finishing the task.`;
+        return `- ${e.specifier} → YOUR task provides this ("${truncateText(provider.text, 70)}"): create the real file with write before finishing.`;
       }
       if (provider) {
         const target = provider.candidatePath || e.specifier;
-        const exports = formatPlaceholderExports(e);
-        return `- ${e.message}\n  → A LATER task in this plan will create the real implementation ("${truncateText(provider.text, 90)}"). Keep your import and create a PLACEHOLDER file now with write: path "${target}"${exports} Stub bodies should throw or return null, with a comment noting the later task replaces them. Without the placeholder, the delivery gate rejects this task and the build is broken until that task lands.`;
+        return `- ${e.specifier} → later task provides it: create a placeholder now with write ("${target}", stubs throw/return null, later task replaces it). Prefer your own stubs with real signatures — the gate's fallback stubs only throw.`;
       }
-      return `- ${e.message}\n  → No repo file, no file created this run, and no plan task provides it. Create the module with write (if your task should provide it), or fix the path.`;
+      return `- ${e.specifier} → nothing provides this: create the module with write, or fix the path.`;
     });
 
     const more = unresolved.length > 5 ? `\n(and ${unresolved.length - 5} more)` : '';
     const firstFive = lines.slice(0, 5).join('\n');
-    return `\n\n[Harness import check — resolve these before finishing the task. The delivery gate rejects dangling imports.]\n${firstFive}${more}`;
+    return `\n\n[Harness import check — unresolved imports; create the file or fix the path for each before finishing.]\n${firstFive}${more}`;
   } catch {
     return ''; // non-fatal
   }
@@ -1408,19 +1406,6 @@ function importValidationNote(filePath, content, fileTree, planContext) {
 function truncateText(text, max) {
   const cleaned = String(text || '').replace(/\s+/g, ' ').trim();
   return cleaned.length > max ? `${cleaned.slice(0, max)}…` : cleaned;
-}
-
-// " exporting: buildRobotMesh, spawnRobot (plus a default export)" — the
-// exact symbol list a placeholder must stub so the consumer's named imports
-// resolve. Side-effect imports just need the file to exist.
-function formatPlaceholderExports(e) {
-  if (Array.isArray(e?.names) && e.names.length > 0) {
-    const parts = [` exporting: ${e.names.join(', ')}`];
-    if (e.hasDefault) parts.push(' plus a default export');
-    return parts.join('');
-  }
-  if (e?.hasDefault) return ' exporting a default export';
-  return ' (side-effect import — the file only needs to exist)';
 }
 
 export async function executeTool(name, args, githubContext, fileTree = [], { runSubAgent, depth = 0, planContext, onSubAgentProgress } = {}) {

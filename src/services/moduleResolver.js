@@ -172,6 +172,16 @@ function tryResolve(basePath, fileIndex) {
     return fileIndex.byPath.get(basePath);
   }
 
+  // Specifiers commonly carry the file extension ('./utils.js' — exactly
+  // what models write). Index keys are extension-less, so probe the
+  // stripped form before the extension/index enumeration below; without
+  // this, every extension-ful import resolved to null even when the file
+  // existed.
+  const stripped = basePath.replace(/\.(mjs|cjs|tsx|ts|jsx|js)$/i, '');
+  if (stripped !== basePath && fileIndex.byPath.has(stripped)) {
+    return fileIndex.byPath.get(stripped);
+  }
+
   // Directory import resolving through a barrel index file. buildFileIndex
   // stores index files under their EXTENSION-LESS path ("src/components/index")
   // and records the containing directory in `barrels`, so the extension-probing
