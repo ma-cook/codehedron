@@ -18,7 +18,7 @@ import usePlanRunStore from '../../stores/planRunStore';
 import useAuthStore from '../../stores/authStore';
 import { completeTaskApi } from '../planApiService';
 import { notifyFileEdited } from '../fileChangeService';
-import { validateFileImports } from './importValidator';
+import { validateFileImports, matchPlanProvider } from './importValidator';
 import { getNodeInfo, getDependencies, findPath, searchNodes, getCommunityInfo, getCommunityNodes, searchCommunities, getLspDefinition, getLspReferences, getLspTypeInfo, getLspCallGraph, getLspOverview } from './graphQuery';
 import { computeSubAgentTools } from './toolProvider';
 import { SKILL_MANAGEMENT_TOOL_DEFS } from './skillManager';
@@ -1350,11 +1350,15 @@ function notifyFileEditedForTool(filePath, planContext, { before, after } = {}) 
 }
 
 // Soft (advisory) import check on every successful edit/write. The end-of-run
-// hard gate in planRunService is authoritative; this mid-run note exists so
-// the model can fix a hallucinated import in the very next tool call instead
-// of shipping it to the PR. Advisory on purpose: a later step of the same
-// run may legitimately create the imported module, so the note says as much.
-function importValidationNote(filePath, content, fileTree) {
+// hard gate in planRunService is authoritative; this mid-run note steers the
+// model BEFORE the gate ever fires. The note is plan-aware: when the bound
+// plan has tasks that name the missing module, the note says WHICH task
+// provides it and what to do — a module the CURRENT task provides may be
+// created in a later tool call of this same run, but a module a LATER
+// (todo) task provides must NOT be imported at all (the old "ignore this
+// and continue" phrasing let models rationalize forward imports exactly
+// this way, and the delivery gate rejected the task after the fact).
+function importValidationNote(filePath, content, fileTree, planContext) {
   try {
     const runFiles = Array.from(editedFileSnapshots.keys());
     const { errors } = validateFileImports({
@@ -1369,12 +1373,39 @@ function importValidationNote(filePath, content, fileTree) {
       (e) => e.kind === 'unresolved' || e.kind === 'unresolved-package'
     );
     if (unresolved.length === 0) return '';
-    const detail = unresolved.slice(0, 5).map((e) => `- ${e.message}`).join('\n');
+    if (unresolved.length > 8) return '';
+
+    // Classify each unresolved import against the plan's task texts.
+    let planTasks = null;
+    try {
+      const planState = resolvePlanStateForTool(planContext);
+      planTasks = Array.isArray(planState?.tasks) ? planState.tasks : null;
+    } catch { planTasks = null; }
+
+    const lines = unresolved.map((e) => {
+      const provider = planTasks
+        ? matchPlanProvider(e.specifier, filePath, planTasks)
+        : null;
+      if (provider && provider.status === 'working_on') {
+        return `- ${e.message}\n  → This is part of YOUR CURRENT task ("${truncateText(provider.text, 90)}"). Create it with write in this run BEFORE finishing the task, or remove the import.`;
+      }
+      if (provider) {
+        return `- ${e.message}\n  → A LATER task in this plan will create it ("${truncateText(provider.text, 90)}"). REMOVE this import from the file now — do not import it yet. That task will add the import when it lands. Leaving it fails the delivery gate and breaks the build until then.`;
+      }
+      return `- ${e.message}\n  → No repo file, no file created this run, and no plan task provides it. Create the module with write (if your task should provide it), or fix the path.`;
+    });
+
     const more = unresolved.length > 5 ? `\n(and ${unresolved.length - 5} more)` : '';
-    return `\n\n[Harness import check — ADVISORY: if a later step of this run creates the module, ignore this and continue; otherwise create it with write, or fix the path, before finishing the task.]\n${detail}${more}`;
+    const firstFive = lines.slice(0, 5).join('\n');
+    return `\n\n[Harness import check — resolve these before finishing the task. The delivery gate rejects dangling imports.]\n${firstFive}${more}`;
   } catch {
     return ''; // non-fatal
   }
+}
+
+function truncateText(text, max) {
+  const cleaned = String(text || '').replace(/\s+/g, ' ').trim();
+  return cleaned.length > max ? `${cleaned.slice(0, max)}…` : cleaned;
 }
 
 export async function executeTool(name, args, githubContext, fileTree = [], { runSubAgent, depth = 0, planContext, onSubAgentProgress } = {}) {
@@ -2208,7 +2239,7 @@ export async function executeTool(name, args, githubContext, fileTree = [], { ru
       }
       const importLines = updatedLines.slice(0, 30).map((line, i) => `${i + 1}: ${line}`).join('\n');
       console.log(`[Edit] ${filePath}: replaced ${cleanedOldString.length} chars at line ${startLine} → ${newString.length} chars${hadLineNumbers ? ' (line numbers stripped)' : ''}`);
-      const importNote = importValidationNote(filePath, updated, effectiveFileTree);
+      const importNote = importValidationNote(filePath, updated, effectiveFileTree, planContext);
       return { success: true, content: `${summary}${minimalNote}${importNote}\n\nImports at top of file (lines 1-${Math.min(30, updatedLines.length)}):\n${importLines}\n\nContext around edit (${showStart + 1}-${showEnd}):\n${contextBlock}` };
     }
 
@@ -2287,7 +2318,7 @@ export async function executeTool(name, args, githubContext, fileTree = [], { ru
       }
 
       console.log(`[Write] ${filePath}: wrote ${content.length} chars (persisted to store)`);
-      const importNote = importValidationNote(filePath, content, effectiveFileTree);
+      const importNote = importValidationNote(filePath, content, effectiveFileTree, planContext);
       return { success: true, content: `Successfully wrote ${content.length} chars to ${filePath}.${newDirNote}${importNote}` };
     }
 

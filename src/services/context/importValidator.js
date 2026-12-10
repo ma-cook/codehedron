@@ -254,6 +254,7 @@ export function validateFileImports({
         if (!resolved) {
           errors.push({
             specifier,
+            file: filePath,
             kind: 'unresolved',
             message: `import '${specifier}' in ${filePath} does not resolve to any file in the repo or created this run`,
           });
@@ -264,6 +265,7 @@ export function validateFileImports({
       if (!resolved) {
         errors.push({
           specifier,
+          file: filePath,
           kind: 'unresolved',
           message: `import '${specifier}' in ${filePath} does not resolve to any file in the repo or created this run`,
         });
@@ -286,6 +288,7 @@ export function validateFileImports({
       if (!dependencies.has(bareSpecifierRoot(specifier))) {
         errors.push({
           specifier,
+          file: filePath,
           kind: 'unresolved-package',
           message: `import '${specifier}' in ${filePath} is not a repo module and '${bareSpecifierRoot(specifier)}' is not in package.json dependencies`,
         });
@@ -356,4 +359,73 @@ export function validateChanges({ changes, fileTree = [], repoFileContents = {} 
     errors.push(...report.errors);
   }
   return { errors };
+}
+
+// ── Plan-provider classification ───────────────────────────────────────────
+
+/**
+ * Match an UNRESOLVED import specifier against the plan's task texts to
+ * determine who will provide the module (the planner's task contract makes
+ * tasks state exact file paths, so a consumer written before its provider
+ * task runs can be steered precisely instead of failing the delivery gate).
+ *
+ * Resolution: a relative specifier is joined against the importing file's
+ * directory to a candidate repo path ('../robot/RobotFactory.js' from
+ * src/player/ → 'src/robot/RobotFactory.js'); task texts are then searched
+ * for that path, or its basename as a fallback. Non-relative specifiers
+ * match on the basename only.
+ *
+ * @param {string} specifier - The unresolved import specifier.
+ * @param {string} importingFilePath - Repo path of the importing file.
+ * @param {Array<{ text?: string, status?: string }>} tasks - Plan tasks
+ *   (any shape carrying `.text` and `.status`).
+ * @returns {{ task: Object, status: string, text: string } | null} The
+ *   providing plan task and its status ('working_on' for the current task,
+ *   'todo' for a later one), or null when no task text references it.
+ */
+export function matchPlanProvider(specifier, importingFilePath, tasks = []) {
+  if (!specifier || !Array.isArray(tasks) || tasks.length === 0) return null;
+
+  const spec = normalizeSlashes(specifier);
+  const importingDir = normalizeSlashes(importingFilePath || '').split('/').slice(0, -1).join('/');
+
+  let candidatePath = null;
+  let basename = null;
+  if (spec.startsWith('./') || spec.startsWith('../')) {
+    const parts = `${importingDir}/${spec}`.split('/');
+    const resolved = [];
+    for (const part of parts) {
+      if (part === '..') resolved.pop();
+      else if (part !== '.' && part !== '') resolved.push(part);
+    }
+    candidatePath = resolved.join('/');
+    basename = candidatePath.split('/').pop() || null;
+  } else {
+    basename = spec.split('/').pop() || null;
+  }
+  if (!candidatePath && !basename) return null;
+
+  for (const task of tasks) {
+    const text = String(task?.text || '');
+    if (!text) continue;
+    if (candidatePath && text.includes(candidatePath)) {
+      return { task, status: task.status || 'todo', text };
+    }
+  }
+  // Path miss: basename fallback (covers loosely-worded task texts). Both the
+  // full basename ('RobotFactory.js') and the extension-stripped stem
+  // ('RobotFactory') are tried, so tasks that name the module without its
+  // extension still classify. Advisory-only consequences keep the slight
+  // false-positive risk acceptable.
+  const basenameStem = basename?.replace(/\.[a-z0-9]+$/i, '') || null;
+  if (basename) {
+    for (const task of tasks) {
+      const text = String(task?.text || '');
+      if (!text) continue;
+      if (text.includes(basename) || (basenameStem && text.includes(basenameStem))) {
+        return { task, status: task.status || 'todo', text };
+      }
+    }
+  }
+  return null;
 }

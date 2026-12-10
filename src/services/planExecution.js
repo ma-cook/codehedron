@@ -86,6 +86,13 @@ export function buildPlanRunPrompt(plan, task, remainingTasks = []) {
     });
   }
 
+  lines.push(
+    '',
+    'IMPORT CONTRACT:',
+    '- Every import you add must resolve to a repo file, a file this task creates, or a package.json dependency.',
+    '- Never import a module that only a LATER task will create — write your file without that import; the task that creates the module will add it. Dangling imports fail the delivery gate.'
+  );
+
   return lines.join('\n');
 }
 
@@ -129,7 +136,9 @@ export function buildOrchestratedPlanRunPrompt(
     '',
     'IMPORT CONTRACT:',
     '- Every import you add must resolve to one of: (a) a file that already exists in the repository, (b) a file your current task creates in this run, or (c) an external package already listed in the repo\'s package.json.',
-    '- Never import a module that only a LATER task will create — the code would be broken until that task lands.',
+    '- Never import a module that only a LATER task will create — the code would be broken until that task lands, and the delivery gate rejects the run for dangling imports.',
+    '- DEFER RULE: if a module your file needs is assigned to a LATER task, write your file WITHOUT that import and finish your part. The task that creates the module is responsible for adding the import when it lands — do not wire it yourself.',
+    '- WORK SEQUENCE within your own task: when your task provides several files, create the low-level module files first and the consumers last, so every import you write already resolves.',
     `- When your task imports something created by an EARLIER task, use the exact path and exported name stated in that task's text.`
   );
   if (sharedContextNote) {

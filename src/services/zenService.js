@@ -166,6 +166,11 @@ TASK CONTRACT — every task text must name its concrete artifacts:
   - Order tasks so a file is CREATED before any later task that imports it.
     Later tasks may import earlier tasks' artifacts by the exact path and
     export name stated in those earlier tasks.
+  - When task order means a consumer file is written BEFORE the module it
+    needs exists, the consumer task must be written WITHOUT that import, and
+    the task that creates the module must explicitly state that it ALSO edits
+    the consumer file to add the import. Example:
+    add_task("Create src/robot/RobotFactory.js exporting buildRobot(); then edit src/player/PlayerRobot.js to add: import { buildRobot } from '../robot/RobotFactory.js'")
   - Never reference "the component from task 3" style prose alone — repeat
     the path and export name so the executing session can resolve it.
 

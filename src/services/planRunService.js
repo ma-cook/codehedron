@@ -39,13 +39,20 @@ import { getBranchRef } from './githubIssuesService';
 import { isGithubAuthenticated } from './githubRepoService';
 import { buildOrchestratedPlanRunPrompt } from './planExecution';
 import { hasSearchReplaceMarkers } from './githubPushService';
-import { validateChanges } from './context/importValidator';
+import { validateChanges, matchPlanProvider } from './context/importValidator';
 
 const REVIEW_POLL_MS = 15_000;
 const HEARTBEAT_MS = 20_000;
 
 // One run per plan; plans run concurrently on their own handles.
 const activeRuns = new Map();
+
+// Single-line ellipsized snippet of a plan task's text, for gate errors and
+// retry prompts that quote which task provides a missing module.
+function truncateTaskText(text, max = 90) {
+  const cleaned = String(text || '').replace(/\s+/g, ' ').trim();
+  return cleaned.length > max ? `${cleaned.slice(0, max)}…` : cleaned;
+}
 
 function getRepoCoordinates() {
   const state = useCodeStore.getState();
@@ -477,8 +484,10 @@ async function executeTask(handle, coordinates, task) {
     // Import gate — the last check before a PR is created. Every relative or
     // aliased import must resolve to a repo file or a file this task creates,
     // and named imports must exist in their target's exports. A failure here
-    // never reaches the PR: the task fails with the precise list, and the
-    // retry prompt feeds it back so the worker fixes the actual cause.
+    // never reaches the PR: the task fails with a plan-aware remediation per
+    // import (remove it when a later task provides the module, create it
+    // otherwise), and the retry prompt feeds it back so the worker fixes the
+    // actual cause in one pass.
     const codeState = useCodeStore.getState();
     const importReport = validateChanges({
       changes: newChanges.map((change) => ({
@@ -489,12 +498,35 @@ async function executeTask(handle, coordinates, task) {
       repoFileContents: codeState.repoFileContents || {},
     });
     if (importReport.errors.length > 0) {
-      const details = importReport.errors.slice(0, 10).map((e) => `- ${e.message}`).join('\n');
-      const more = importReport.errors.length > 10
-        ? `\n(and ${importReport.errors.length - 10} more)`
-        : '';
+      const unresolved = importReport.errors.filter(
+        (e) => e.kind === 'unresolved' || e.kind === 'unresolved-package'
+      );
+      // Named-import mismatches keep the generic remediation; unresolved
+      // paths get classified against the plan's task texts so the retry
+      // tells the worker exactly what to do with each one.
+      const planTasks = (planState.tasks || []);
+      const classify = (e) => {
+        const provider = matchPlanProvider(e.specifier, e.file, planTasks);
+        if (provider && provider.status !== 'working_on') {
+          return `- ${e.message}\n  → REMOVE this import: a later task provides it ("${truncateTaskText(provider.text)}"). That task will add the import when it lands.`;
+        }
+        if (provider) {
+          return `- ${e.message}\n  → This module is part of YOUR CURRENT task ("${truncateTaskText(provider.text)}") — create it with write before finishing.`;
+        }
+        return `- ${e.message}\n  → No repo file, no file created this run, and no plan task provides it: create the module in this task, or import something that exists.`;
+      };
+      const unresolvedDetails = unresolved
+        .map((e) => classify(e))
+        .slice(0, 8)
+        .join('\n');
+      const namedDetails = importReport.errors
+        .filter((e) => e.kind === 'named')
+        .slice(0, 4)
+        .map((e) => `- ${e.message}`)
+        .join('\n');
+      const parts = [unresolvedDetails, namedDetails].filter(Boolean).join('\n');
       throw new Error(
-        `The generated code contains imports that do not resolve — fix them before delivery (create the missing module in this task, or import something that exists):\n${details}${more}`
+        `The generated code contains imports that do not resolve — fix them before delivery:\n${parts}`
       );
     }
 
