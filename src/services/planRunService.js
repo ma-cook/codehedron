@@ -25,6 +25,7 @@ import {
 import {
   dispatchPlanTask,
   waitForPlanRunWorker,
+  getPlanWorkerStatuses,
 } from './planWorkerRegistry';
 import {
   createPlanPullRequest,
@@ -53,6 +54,27 @@ const activeRuns = new Map();
 function truncateTaskText(text, max = 90) {
   const cleaned = String(text || '').replace(/\s+/g, ' ').trim();
   return cleaned.length > max ? `${cleaned.slice(0, max)}…` : cleaned;
+}
+
+function describeWorkerShortage(spaceId) {
+  const statuses = getPlanWorkerStatuses(spaceId);
+  if (statuses.length === 0) {
+    return 'No configured Code chat window is open. Open one, pick a provider, API key and model, then press Play again.';
+  }
+  const reasons = statuses.map((status) => {
+    const label = `chat ${status.windowId}`;
+    switch (status.reason) {
+      case 'busy':
+        return `${label} is still finishing its response`;
+      case 'window closed':
+        return `${label} is closed`;
+      case 'provider cooldown':
+        return `${label}'s provider${status.providerId ? ` (${status.providerId})` : ''} is rate-limited for about ${Math.max(1, Math.round((status.cooldownMs || 0) / 60000))}m`;
+      default:
+        return status.reason ? `${label} is ${status.reason}` : `${label} is unavailable`;
+    }
+  });
+  return `No idle configured Code chat right now: ${reasons.join('; ')}. Resolve that or open another chat, then press Play again.`;
 }
 
 function getRepoCoordinates() {
@@ -435,7 +457,7 @@ async function executeTask(handle, coordinates, task) {
     // it is busy or rate-limited the next available window takes over.
     const worker = await waitForPlanRunWorker(handle.spaceId, handle.boundWindowId);
     if (!worker) {
-      throw new Error('No idle configured Code chat is available for this plan run');
+      throw new Error(describeWorkerShortage(handle.spaceId));
     }
     handle.activeWorker = worker;
 
@@ -710,7 +732,7 @@ async function runPlan(handle) {
 
   const worker = await waitForPlanRunWorker(handle.spaceId, handle.boundWindowId);
   if (!worker) {
-    throw new Error('No idle configured Code chat is available. Open one or let the current chat finish, then try again.');
+    throw new Error(describeWorkerShortage(handle.spaceId));
   }
 
   runStore.start(handle.planId, handle.spaceId);

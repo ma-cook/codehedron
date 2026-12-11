@@ -2443,6 +2443,12 @@ export async function executeTool(name, args, githubContext, fileTree = [], { ru
     case 'complete_task': {
       const taskRef = args.task;
       if (!taskRef) return { success: false, content: 'complete_task requires a "task" parameter (text or id)' };
+      if (planContext?.chatMode === 'plan') {
+        return {
+          success: false,
+          content: 'Plan mode cannot complete tasks. The plan runner completes them after their pull request merges, or the user checks them off manually in the plan window.',
+        };
+      }
       try {
         const { planId, plan, tasks } = resolvePlanStateForTool(planContext);
         if (!plan) return { success: false, content: 'No active plan.' };
@@ -2459,6 +2465,10 @@ export async function executeTool(name, args, githubContext, fileTree = [], { ru
         if (!task) return { success: false, content: `No matching task found for "${taskRef}". Use get_plan to see available tasks.` };
         await completeTaskApi(plan.id, task.id);
         usePlanStore.getState().completeTask(task.id);
+        usePlanStore.getState().logPlanActivity(plan.id, 'task_completed', (task.text || '').slice(0, 80), {
+          providerId: planContext?.providerId || '',
+          model: planContext?.model || '',
+        });
         return { success: true, content: `Completed task: "${task.text}"` };
       } catch (err) {
         return { success: false, content: `Failed to complete task: ${err.message}` };

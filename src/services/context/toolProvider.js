@@ -341,7 +341,7 @@ const EXPLORATION_TOOL_NAMES = new Set([
 const TASK_TYPE_TOOLS = new Map([
   ['plan', new Set([
     'set_mode', 'ask_user', 'task',
-    'create_plan', 'add_task', 'complete_task', 'get_plan',
+    'create_plan', 'add_task', 'get_plan',
   ])],
   ['code-gen', new Set([
     'set_mode', 'ask_user', 'task',

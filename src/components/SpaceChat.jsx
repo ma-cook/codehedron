@@ -1033,6 +1033,7 @@ const SpaceChat = ({ spaceId, user, isOpen, onClose, onCreateObject, onDiagramGe
       const planContext = {
         spaceId,
         windowId,
+        chatMode: 'plan',
         planId: planStoreState.getBoundPlanId(windowId),
         providerId: windowLlm.providerId || null,
         model: windowLlm.selectedModel || null,
@@ -1101,75 +1102,85 @@ const SpaceChat = ({ spaceId, user, isOpen, onClose, onCreateObject, onDiagramGe
         }];
       }, sendPlanId);
 
+      setStreaming(false);
+      streamingRef.current = '';
+      abortControllerRef.current = null;
+
       if (blocks.length > 0) {
-        let enrichedBlocks = blocks;
-        if (selectedRepo && selectedBranch) {
-          const repoContext = {
-            owner: selectedRepo.owner?.login || selectedRepo.owner,
-            repo: selectedRepo.name,
-            branch: selectedBranch,
-            token: null,
-            fileTree: useCodeStore.getState().repoFileTree || [],
-            fileContents: useCodeStore.getState().repoFileContents || {},
-          };
-          enrichedBlocks = await Promise.all(
-            blocks.map((block) => enrichPlanMerfolk(block, repoContext)),
-          );
-        }
-        const rendered = await renderMerfolkToScene(enrichedBlocks, spaceId, user);
-        if (rendered?.success) {
-          setPlanMessagesShared((prev) =>
-            prev.map(m =>
-              m.key === currentStreamKey
-                ? { ...m, diagramCreated: true }
-                : m
-            )
-          , sendPlanId);
-          const enrichedMarkdown = enrichedBlocks
-            .map((block) => '```faerie\n' + block + '\n```')
-            .join('\n\n');
-
-          // Persist the plan-generated diagram with the same guarantees a repo
-          // scan has. Without this, plan tasks find no Faerie context and a
-          // post-merge rescan has no diagram to update:
-          // - hydrate the 2D graph store (graph tools + GRAPH SUMMARY),
-          // - index the markdown as `faerie:diagram` (architecture-map skill),
-          // - upload to storage + record HEAD so the space record gets
-          //   markdownStorageUrl / diagramCommitSha (server rescan + staleness).
-          markdownDiagramService
-            .hydrateStoreFromMarkdown(enrichedMarkdown)
-            .catch((err) => console.warn('[PlanSend] 2D graph hydration failed:', err.message));
-          populateContentStoreWorker(null, enrichedMarkdown);
-
-          let storageUrl = null;
-          let commitSha = null;
-          const owner = selectedRepo?.owner?.login || selectedRepo?.owner;
-          const repoName = selectedRepo?.name;
-          if (user?.uid && !user.isGuest && owner && repoName) {
-            try {
-              storageUrl = (await uploadMarkdownToStorage(
-                enrichedMarkdown,
-                user.uid,
-                spaceId,
-                `${repoName}-diagram.md`,
-              )) || null;
-            } catch (persistErr) {
-              console.warn('[PlanSend] Diagram upload failed:', persistErr.message);
+        (async () => {
+          try {
+            let enrichedBlocks = blocks;
+            if (selectedRepo && selectedBranch) {
+              const repoContext = {
+                owner: selectedRepo.owner?.login || selectedRepo.owner,
+                repo: selectedRepo.name,
+                branch: selectedBranch,
+                token: null,
+                fileTree: useCodeStore.getState().repoFileTree || [],
+                fileContents: useCodeStore.getState().repoFileContents || {},
+              };
+              enrichedBlocks = await Promise.all(
+                blocks.map((block) => enrichPlanMerfolk(block, repoContext)),
+              );
             }
-            try {
-              commitSha = (await fetchLatestCommitSha(owner, repoName)) || null;
-            } catch (persistErr) {
-              console.warn('[PlanSend] HEAD SHA fetch failed:', persistErr.message);
+            const rendered = await renderMerfolkToScene(enrichedBlocks, spaceId, user);
+            if (rendered?.success) {
+              setPlanMessagesShared((prev) =>
+                prev.map(m =>
+                  m.key === currentStreamKey
+                    ? { ...m, diagramCreated: true }
+                    : m
+                )
+              , sendPlanId);
+              const enrichedMarkdown = enrichedBlocks
+                .map((block) => '```faerie\n' + block + '\n```')
+                .join('\n\n');
+
+              // Persist the plan-generated diagram with the same guarantees a repo
+              // scan has. Without this, plan tasks find no Faerie context and a
+              // post-merge rescan has no diagram to update:
+              // - hydrate the 2D graph store (graph tools + GRAPH SUMMARY),
+              // - index the markdown as `faerie:diagram` (architecture-map skill),
+              // - upload to storage + record HEAD so the space record gets
+              //   markdownStorageUrl / diagramCommitSha (server rescan + staleness).
+              markdownDiagramService
+                .hydrateStoreFromMarkdown(enrichedMarkdown)
+                .catch((err) => console.warn('[PlanSend] 2D graph hydration failed:', err.message));
+              populateContentStoreWorker(null, enrichedMarkdown);
+
+              let storageUrl = null;
+              let commitSha = null;
+              const owner = selectedRepo?.owner?.login || selectedRepo?.owner;
+              const repoName = selectedRepo?.name;
+              if (user?.uid && !user.isGuest && owner && repoName) {
+                try {
+                  storageUrl = (await uploadMarkdownToStorage(
+                    enrichedMarkdown,
+                    user.uid,
+                    spaceId,
+                    `${repoName}-diagram.md`,
+                  )) || null;
+                } catch (persistErr) {
+                  console.warn('[PlanSend] Diagram upload failed:', persistErr.message);
+                }
+                try {
+                  commitSha = (await fetchLatestCommitSha(owner, repoName)) || null;
+                } catch (persistErr) {
+                  console.warn('[PlanSend] HEAD SHA fetch failed:', persistErr.message);
+                }
+              }
+
+              onDiagramGenerated?.({
+                markdown: enrichedMarkdown,
+                storageUrl,
+                commitSha,
+                repo: selectedRepo,
+              });
             }
+          } catch (tailErr) {
+            console.warn('[PlanSend] Diagram post-processing failed:', tailErr.message);
           }
-
-          onDiagramGenerated?.({
-            markdown: enrichedMarkdown,
-            storageUrl,
-            commitSha,
-            repo: selectedRepo,
-          });
-        }
+        })();
       }
     } catch (err) {
       if (err.name === 'AbortError') return;
@@ -1405,6 +1416,7 @@ const SpaceChat = ({ spaceId, user, isOpen, onClose, onCreateObject, onDiagramGe
       const planContext = {
         spaceId,
         windowId,
+        chatMode: 'code',
         planId: usePlanStore.getState().getBoundPlanId(windowId),
         providerId: windowLlm.providerId || null,
         model: windowLlm.selectedModel || null,
@@ -1849,6 +1861,17 @@ const SpaceChat = ({ spaceId, user, isOpen, onClose, onCreateObject, onDiagramGe
       },
       get busy() {
         return workerStreamingRef.current;
+      },
+      get open() {
+        return !!workerOpenRef.current;
+      },
+      get configGaps() {
+        const llm = workerLlmRef.current;
+        const gaps = [];
+        if (!llm?.providerId) gaps.push('provider');
+        if (!llm?.apiKey) gaps.push('API key');
+        if (!llm?.selectedModel) gaps.push('model');
+        return gaps;
       },
       sendTask: (payload) => {
         if (!sendCodeTextRef.current) {

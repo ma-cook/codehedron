@@ -150,9 +150,10 @@ When the user's request involves multiple actions or steps, use the plan tools t
 1. Call create_plan("title") to start a new plan
 2. Call add_task("task description") for each actionable step
 3. Call get_plan to review the plan before starting work
-4. Call complete_task("task text or id") as you finish each step
 
 Plans are visible to the user in the plan overlay panel. Always create a plan when the request has 2+ distinct actions.
+
+NEVER call complete_task in Plan mode. You organize work here; you do not execute it. Tasks are completed by the plan runner after their pull request merges, or manually by the user via the checkbox in the plan window. Marking a task completed that was never implemented destroys the user's plan.
 
 TASK CONTRACT — every task text must name its concrete artifacts:
   Each task is executed LATER by a code-writing session that ONLY sees the
@@ -1060,7 +1061,7 @@ When the user's request involves multiple actions or steps, use the plan tools t
 1. Call create_plan("title") to start a new plan
 2. Call add_task("task description") for each actionable step
 3. Call get_plan to review the plan before starting work
-4. Call complete_task("task text or id") as you finish each step
+4. Call complete_task("task text or id") ONLY for a task whose implementation you personally wrote and delivered in this session — never to tidy up a plan, close out planning, or acknowledge work. Tasks executed by the plan runner are completed automatically after their pull request merges; marking an unimplemented task completed destroys the user's plan.
 
 Plans are visible to the user in the plan overlay panel. Always create a plan when the request has 2+ distinct actions.`;
 

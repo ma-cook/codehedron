@@ -68,6 +68,28 @@ export function getPlanRunWorker(spaceId, boundWindowId) {
   return ordered.find((worker) => isWorkerEligible(spaceId, worker)) || null;
 }
 
+function describeWorkerIneligibility(spaceId, worker) {
+  if (worker.busy || isPlanWorkerBusy(spaceId, worker.windowId)) return 'busy';
+  if (!worker.open) return 'window closed';
+  const gaps = worker.configGaps || [];
+  if (gaps.length > 0) return `missing ${gaps.join(' and ')}`;
+  if (isWorkerCoolingDown(worker)) return 'provider cooldown';
+  return 'unavailable';
+}
+
+export function getPlanWorkerStatuses(spaceId) {
+  return getPlanWorkers(spaceId).map((worker) => {
+    const eligible = isWorkerEligible(spaceId, worker);
+    return {
+      windowId: worker.windowId,
+      providerId: worker.providerId || null,
+      eligible,
+      reason: eligible ? null : describeWorkerIneligibility(spaceId, worker),
+      cooldownMs: getProviderCooldownRemainingMs(worker.providerId),
+    };
+  });
+}
+
 export async function waitForPlanRunWorker(
   spaceId,
   boundWindowId,
